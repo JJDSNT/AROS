@@ -25,6 +25,15 @@ AROS_LH0(void, CacheClearU,
     AROS_LIBFUNC_INIT
     void (*func)(void);
 
+#ifdef __EMU68__
+    /*
+     * CINVA IC is the Emu68-visible synchronization point for self-modifying
+     * m68k code, including Exec library vectors changed by SetFunction().
+     */
+    __asm__ volatile(".word 0xf498" ::: "memory");
+    return;
+#endif
+
     if (SysBase->LibNode.lib_OpenCnt == 0)
         /* We were called from PrepareExecBase. AttnFlags isn't set yet.
          * Do nothing or we would always install 68000 routine.
