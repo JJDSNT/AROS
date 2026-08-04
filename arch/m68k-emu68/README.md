@@ -608,6 +608,49 @@ held was ~512 seconds in the future while `CLO` was still in the hundreds of
 milliseconds. QEMU emulates this peripheral correctly. The same bug would
 have failed identically on real hardware.
 
+### The intermittent boot hang (open)
+
+The boot reaches the desktop only some of the time. It is not slow, it hangs:
+a run left for 420 seconds stopped at the same point as one cut off at 100.
+There is no alert, no guru and no error on the serial line -- the last thing
+printed is whatever happened to be in flight. Measurements, so nobody has to
+take them again:
+
+- **Judge success from the screen, not the log.** Screendump over the QEMU
+  monitor and take the mean pixel value: 153 is the AROS Workbench screen,
+  117 is the Emu68 logo still sitting there untouched. The serial log of a
+  good run and a hung run are otherwise identical line for line, diverging
+  only after `[SDBus00] MMC0` -- i.e. entirely inside the silent disk phase.
+  (Colour *count* is a trap: the logo has 42 colours, the bare Workbench
+  screen has 7. More colours means less progress.)
+- **The instrumentation is itself a variable.** With the `TEMPORARY` commits'
+  `#define DEBUG 1` in `rom/dos`, `rom/lddemon` and `workbench/c/Shell`, none
+  of nine boots reached the screen. With them off, eight of twelve did. The
+  serial writes sit right on the critical path. Build a clean ROM to *see*
+  the desktop; turn debug on to *chase* the boot. The two do not mix, and a
+  trace gathered with the firehose on is describing a different machine.
+- **A hung run holds QEMU at ~400% CPU** (two samples). Do not read that as a
+  guest spin loop yet: Emu68's execution loop is itself a busy loop, so the
+  figure is only evidence once the same measurement has been taken on a run
+  that *did* reach the screen. Taking that comparison is the open next step.
+
+Still unexamined, and ours: `soc/sdcard/sdcard_bcm2708time.c` has two loops
+that are not safe across the counter wrap -- `sdcard_Udelay()`'s `now + usec`
+and `BCM283xWriteLong()`'s `sdcb_Private + 6`. A ~2 minute boot should never
+reach the 71 minute wrap, so this is unlikely to be the trigger, but both want
+the same signed-difference treatment `systimer_arm()` now uses.
+
+Two hypotheses were tested and **disproved**, recorded so they are not chased
+again:
+
+- *Emu68 running a stale JIT translation over freshly `LoadSeg()`ed code.*
+  `M68K_VerifyUnitCRC32()` re-checks the m68k bytes before reusing a unit.
+  The unchecked, ROM-is-immutable fast path in `M68K_VerifyUnit()` only covers
+  `0xf80000..0x1000000`, and this ROM loads at `0x34600000`.
+- *The system timer compare race* fixed in `systimer_arm()`. Real, worth
+  fixing, and measured not to change the failure rate: four boots of six
+  reached the screen both before and after.
+
 ## Adding a ROMTag: `.aros.romtag` in `boot/emu68.ld`
 
 A port-local module can join the normal AROS startup by dropping a
