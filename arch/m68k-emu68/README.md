@@ -629,10 +629,11 @@ take them again:
   serial writes sit right on the critical path. Build a clean ROM to *see*
   the desktop; turn debug on to *chase* the boot. The two do not mix, and a
   trace gathered with the firehose on is describing a different machine.
-- **A hung run holds QEMU at ~400% CPU** (two samples). Do not read that as a
-  guest spin loop yet: Emu68's execution loop is itself a busy loop, so the
-  figure is only evidence once the same measurement has been taken on a run
-  that *did* reach the screen. Taking that comparison is the open next step.
+- **QEMU CPU usage tells you nothing here.** A hung run holds ~400%, and a run
+  that reached the screen holds ~413%. Emu68's execution loop is itself a busy
+  loop, so the guest being deadlocked in a spin loop and the guest running
+  normally are indistinguishable from the host side. This rules out the usual
+  cheap "spinning or blocked?" triage -- do not spend time on it again.
 
 Still unexamined, and ours: `soc/sdcard/sdcard_bcm2708time.c` has two loops
 that are not safe across the counter wrap -- `sdcard_Udelay()`'s `now + usec`
