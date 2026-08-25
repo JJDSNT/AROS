@@ -3318,10 +3318,15 @@ endif
 
 ifeq ($(TARGET),$(BD_TARGET))
 TMP_SRCDIR := $(shell $(ECHO) $(SRCDIR) | sed 's/^\(.\):\//\/\1\//')
-vpath %.c $(addprefix $(TMP_SRCDIR)/$(CURDIR)/,$(dir %(files)))
-vpath %.c $(addprefix $(TMP_SRCDIR)/$(CURDIR)/,$(dir %(linklibfiles)))
-vpath %.s $(addprefix $(TMP_SRCDIR)/$(CURDIR)/,$(dir %(asmfiles)))
-vpath %.S $(addprefix $(TMP_SRCDIR)/$(CURDIR)/,$(dir %(asmfiles)))
+# An absolute basename names a file outside this directory and must be taken
+# as it stands; only a relative one is resolved against CURDIR. This is the
+# same rule rule_compile_multi applies, so %build_archspecific can compile a
+# source in place the way %build_module already can.
+BD_VPATHDIR = $(foreach d,$(1),$(if $(filter /%,$(d)),$(d),$(TMP_SRCDIR)/$(CURDIR)/$(d)))
+vpath %.c $(call BD_VPATHDIR,$(dir %(files)))
+vpath %.c $(call BD_VPATHDIR,$(dir %(linklibfiles)))
+vpath %.s $(call BD_VPATHDIR,$(dir %(asmfiles)))
+vpath %.S $(call BD_VPATHDIR,$(dir %(asmfiles)))
 endif
 
 ifneq ($(BD_LINKLIBARCHOBJS$(BDID))$(BD_LINKLIBOBJS$(BDID)),)
@@ -3390,9 +3395,9 @@ $(BD_FILEOBJS$(BDID)) $(BD_DEPS$(BDID)) $(BD_LINKLIBOBJS$(BDID)) : TMP_IQUOTE_EN
 endif
 
 ifeq ($(TARGET),$(BD_TARGET))
-$(BD_LIBOBJDIR$(BDID))/%.o : $(SRCDIR)/$(CURDIR)/%.c
+$(BD_LIBOBJDIR$(BDID))/%.o : %.c
 	%compile_q cmd="$(TMP_CMD)" opt="$(strip $(TMP_CFLAGS) $(TMP_CPPFLAGS))" iquote="$(TMP_IQUOTE)" iquote_end="$(TMP_IQUOTE_END)" incextra="$(BD_INCEXTRA$(BDID))"
-$(BD_OBJDIR$(BDID))/%.o : $(SRCDIR)/$(CURDIR)/%.c
+$(BD_OBJDIR$(BDID))/%.o : %.c
 	%compile_q cmd="$(TMP_CMD)" opt="$(strip $(TMP_CFLAGS) $(TMP_CPPFLAGS))" iquote="$(TMP_IQUOTE)" iquote_end="$(TMP_IQUOTE_END)" incextra="$(BD_INCEXTRA$(BDID))"
 endif
 
@@ -3416,10 +3421,10 @@ $(BD_DEPS$(BDID)) : TMP_CPPFLAGS:=%(cppflags)
 $(BD_DEPS$(BDID)) : TMP_DFLAGS:=%(dflags)
 endif
 ifeq ($(TARGET),$(BD_TARGET))
-$(BD_LIBOBJDIR$(BDID))/%.d : $(SRCDIR)/$(CURDIR)/%.c
+$(BD_LIBOBJDIR$(BDID))/%.d : %.c
 	%mkdepend_q cc="$(TMP_CMD)" flags="$(strip $(TMP_DFLAGS) $(TMP_CPPFLAGS))"
 
-$(BD_OBJDIR$(BDID))/%.d : $(SRCDIR)/$(CURDIR)/%.c
+$(BD_OBJDIR$(BDID))/%.d : %.c
 	%mkdepend_q cc="$(TMP_CMD)" flags="$(strip $(TMP_DFLAGS) $(TMP_CPPFLAGS))"
 endif
 
