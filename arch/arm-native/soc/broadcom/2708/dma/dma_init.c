@@ -12,6 +12,8 @@
 #include <proto/exec.h>
 #include <proto/dma.h>
 
+#include <asm/cpu.h>
+
 #include <hardware/bcm2708_dma.h>
 
 #include "dma_private.h"
@@ -285,7 +287,7 @@ AROS_LH2(int, DMAWaitChannel,
         (dsig = AllocSignal(-1)) >= 0)
     {
         DMABase->dma_Wait[channel].sig = dsig;
-        __asm__ __volatile__("dmb sy" ::: "memory");
+        dmb();
         DMABase->dma_Wait[channel].waiter = FindTask(NULL);
 
         /* One reusable timer signal for the whole wait — the safety
@@ -374,7 +376,7 @@ AROS_LH2(int, DMAWaitChannel,
         /* Stop the IRQ handler from signalling a bit we're about to free */
         Disable();
         DMABase->dma_Wait[channel].waiter = NULL;
-        __asm__ __volatile__("dmb sy" ::: "memory");
+        dmb();
         if (tsig >= 0)
             FreeSignal(tsig);
         FreeSignal(dsig);
