@@ -185,7 +185,26 @@ LONG ReadFATSuper(struct FSSuper *sb)
         return ERROR_UNKNOWN;
     }
 
-    sb->cache = Cache_CreateCache(glob, 64, 64, sb->sectorsize, SysBase,
+    /*
+     * 64 blocks of 512 bytes is 32 KB, and that is not a cache for this
+     * machine's working set.
+     *
+     * Measured under ISSUE-0045: opening a 10 MB library makes 6844 scattered
+     * reads, most of them a few dozen bytes, because the file has thousands of
+     * ELF sections. With a 32 KB cache every one of them misses, and each miss
+     * costs a full multi-block transfer -- the card driver reported 8 KB moved
+     * per command and 20 MB read for a 10 MB file, still climbing. The card is
+     * not slow and the driver is not stuck; the same data is being fetched
+     * over and over because nothing holds it.
+     *
+     * 2048 blocks is 1 MB, on a machine with 840 MB. The hash grows with it so
+     * a lookup stays short: 512 buckets, four blocks each.
+     *
+     * This is a size, not a policy. If the working set is larger than the
+     * cache the thrashing returns; what changes is that an ordinary file stops
+     * being larger than it.
+     */
+    sb->cache = Cache_CreateCache(glob, 512, 2048, sb->sectorsize, SysBase,
         DOSBase);
     if (sb->cache == NULL)
     {
