@@ -43,6 +43,16 @@ const struct TagItem wbIcon_DrawTags[] = {
     { TAG_DONE },
 };
 
+static void wbIcon_GetRectangle(struct WorkbookBase *wb, struct wbIcon *my,
+    struct Rectangle *rect)
+{
+    GetIconRectangleA(&my->Screen->RastPort,
+        my->Icon,
+        (STRPTR)my->Label,
+        rect,
+        (struct TagItem *)wbIcon_DrawTags);
+}
+
 void wbIcon_Update(Class *cl, Object *obj)
 {
     struct WorkbookBase *wb = (APTR)cl->cl_UserData;
@@ -53,7 +63,7 @@ void wbIcon_Update(Class *cl, Object *obj)
 
     /* Update the parent's idea of how big we are
      */
-    GetIconRectangleA(&my->Screen->RastPort, my->Icon, (STRPTR)my->Label, &rect, (struct TagItem *)wbIcon_DrawTags);
+    wbIcon_GetRectangle(wb, my, &rect);
 
     w = (rect.MaxX - rect.MinX) + 1;
     h = (rect.MaxY - rect.MinY) + 1;
