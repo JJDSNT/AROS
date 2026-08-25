@@ -83,7 +83,7 @@ int __init_memstuff(struct StdCIntBase *StdCBase)
           FindTask(NULL), StdCBase
     ));
 
-    StdCBase->mempool = CreatePool(MEMF_ANY | MEMF_SEM_PROTECTED, 65536L, 4096L);
+    StdCBase->mempool = CreatePool(MEMF_ANY | MEMF_SEM_PROTECTED, 1024L * 1024L, 4096L);
 
     D(bug("[%s] %s: StdCBase->mempool(0x%p)\n", STDCNAME, __func__, StdCBase->mempool));
 
