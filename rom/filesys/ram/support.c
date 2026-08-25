@@ -66,10 +66,11 @@ PINT SetString(struct Handler *handler, TEXT **field, const TEXT *new_str)
    size = StrSize(new_str);
    if(size > 1)
    {
-      str_copy = AllocPooled(handler->muddy_pool, size);
+      str_copy = AllocPooled(handler->muddy_pool, RAM_GUARD_TOTAL(size));
       if(str_copy != NULL)
       {
          CopyMem(new_str, str_copy, size);
+         RAM_GUARD_SET(str_copy, size);
       }
       else
          error = ERROR_DISK_FULL;
@@ -87,7 +88,9 @@ PINT SetString(struct Handler *handler, TEXT **field, const TEXT *new_str)
       if(old_str != NULL)
       {
          size = StrSize(old_str);
-         FreePooled(handler->muddy_pool, old_str, size);
+         /* This is the exact free the ISSUE-0037 backtrace lands on. */
+         RAM_GUARD_CHECK("name string", old_str, size);
+         FreePooled(handler->muddy_pool, old_str, RAM_GUARD_TOTAL(size));
          block_diff -= MEMBLOCKS(size);
       }
 

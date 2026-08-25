@@ -85,6 +85,81 @@ struct Block
 };
 
 
+/*
+ * Guard bytes on every muddy_pool allocation -- ISSUE-0037.
+ *
+ * The heap corruption in that issue is detected when this handler frees a
+ * name string and TLSF finds the neighbouring block header damaged. That says
+ * something wrote past the end of an allocation; it does not say who, and the
+ * two candidates are not equally easy to tell apart from the outside:
+ *
+ *   - this handler overran one of its own blocks, or
+ *   - something else in the system scribbled into the puddle, and this handler
+ *     is only the first code to walk over the damage.
+ *
+ * AROS's own mungwall cannot answer that here: CreatePool() produces a managed
+ * pool, so FreePooled() calls mhe_Free directly and InternalFreePooled(), where
+ * MungWall_Check() lives, is never reached. Verified in the disassembly of the
+ * exact frame the ISSUE-0037 backtrace names.
+ *
+ * So: pad every allocation in muddy_pool, stamp the padding, and check it when
+ * the allocation is freed. muddy_pool holds exactly two kinds of thing --
+ * file data blocks (AddDataBlock) and name/comment strings (SetString) -- so
+ * six call sites cover all of it.
+ *
+ * The discriminator is the point. Guard broken => this handler overran its own
+ * allocation, and the report says which kind and by how much. Guard intact
+ * while TLSF still reports a damaged header => the writer is somewhere else,
+ * and this file stops being the suspect.
+ *
+ * Set RAM_GUARD to 0 to compile all of it away.
+ */
+#define RAM_GUARD 1
+
+#if RAM_GUARD
+/* This module has no debug header of its own. rom/filesys/fat, which links
+ * into the same ELF, reaches bug() through <aros/debug.h>, so kprintf does
+ * resolve here -- it just has to be asked for. */
+#include <aros/debug.h>
+#define RAM_GUARD_SIZE  8
+#define RAM_GUARD_MAGIC 0x5241474dUL    /* 'RAGM' */
+
+/* Written twice so a single-longword overwrite is still caught, and so the
+ * report can say whether the damage stopped inside the guard. */
+static inline void RamGuardSet(APTR mem, UPINT size)
+{
+   ULONG *g = (ULONG *)((UBYTE *)mem + size);
+   g[0] = RAM_GUARD_MAGIC;
+   g[1] = RAM_GUARD_MAGIC ^ (ULONG)size;
+}
+
+static inline BOOL RamGuardOk(APTR mem, UPINT size)
+{
+   const ULONG *g = (const ULONG *)((UBYTE *)mem + size);
+   return g[0] == RAM_GUARD_MAGIC && g[1] == (RAM_GUARD_MAGIC ^ (ULONG)size);
+}
+
+#define RAM_GUARD_TOTAL(size)      ((size) + RAM_GUARD_SIZE)
+#define RAM_GUARD_SET(mem, size)   RamGuardSet((mem), (size))
+#define RAM_GUARD_CHECK(what, mem, size)                                      \
+   do {                                                                       \
+      if(!RamGuardOk((mem), (size)))                                          \
+      {                                                                       \
+         const ULONG *g_ = (const ULONG *)((UBYTE *)(mem) + (size));          \
+         bug("[ram:guard] %s overran: mem=%p size=%lu guard=%08lx,%08lx "      \
+             "expected=%08lx,%08lx\n", (what), (mem), (unsigned long)(size),   \
+             (unsigned long)g_[0], (unsigned long)g_[1],                       \
+             (unsigned long)RAM_GUARD_MAGIC,                                   \
+             (unsigned long)(RAM_GUARD_MAGIC ^ (ULONG)(size)));                \
+      }                                                                       \
+   } while(0)
+#else
+#define RAM_GUARD_TOTAL(size)             (size)
+#define RAM_GUARD_SET(mem, size)          do { } while(0)
+#define RAM_GUARD_CHECK(what, mem, size)  do { } while(0)
+#endif
+
+
 struct Lock
 {
    struct FileLock lock;
