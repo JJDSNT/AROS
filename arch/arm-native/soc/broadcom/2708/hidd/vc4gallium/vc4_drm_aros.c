@@ -891,7 +891,7 @@ static int ioctl_create_shader_bo(struct vc4galliumstaticdata *sd, struct drm_vc
      * through the uncached 0xC0000000 alias and would otherwise miss dirty
      * ARM L1 lines, stalling the render thread on FS code fetch. */
     CacheClearE(vaddr, args->size, CACRF_ClearD);
-    asm volatile("dsb sy" ::: "memory");
+    __sync_synchronize();
 
     sd->bo_table[handle].vaddr = vaddr;
     sd->bo_table[handle].bus_addr = GPU_BUS_ADDR(vaddr);
@@ -2431,7 +2431,7 @@ static int do_submit_cl(struct vc4galliumstaticdata *sd, struct drm_vc4_submit_c
      * hands back the identity vaddr), so they were as pointless to walk as the
      * GPU-only buffers the walk already skipped.
      */
-    asm volatile("dsb sy" ::: "memory");
+    __sync_synchronize();
 
     {
         volatile UBYTE *rb = (volatile UBYTE *)rcl_vaddr;
@@ -2642,7 +2642,7 @@ static int do_submit_cl(struct vc4galliumstaticdata *sd, struct drm_vc4_submit_c
     v3d->pending_ct1ca = rcl_bus;
     v3d->pending_ct1ea = rcl_bus + rcl_size;
     v3d->pending_render = TRUE;
-    asm volatile("dsb sy" ::: "memory");
+    __sync_synchronize();
 
     V3D_WRITE(v3d, V3D_CT0CA, exec_bus + bin_cl_offset);
     V3D_WRITE(v3d, V3D_CT0EA, exec_bus + bin_cl_offset + bin_cl_out_size);
@@ -2846,19 +2846,29 @@ static void vc4_prof_bench(struct vc4galliumstaticdata *sd)
         t0 = VC4G_NOW_US();
         for (i = 0; i < 65536; i += 4)
             *(volatile ULONG *)((UBYTE *)nc_buf + i) = i;
-        asm volatile("dsb sy" ::: "memory");
+        __sync_synchronize();
         t1 = VC4G_NOW_US();
         us_nc = t1 - t0;
     }
 
     /* Cache/branch-predictor/MMU control bits — a mid-run change here
      * (I-bit 12, Z-bit 11, C-bit 2) would explain a global slowdown. */
+#if defined(__arm__)
     {
         APTR ss = SuperState();
         asm volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
         asm volatile("mrc p15, 0, %0, c1, c0, 1" : "=r"(actlr));
         UserState(ss);
     }
+#else
+    /*
+     * CP15 c1 is an ARM coprocessor register and has no counterpart
+     * elsewhere; on m68k there is nothing to read and SuperState() for the
+     * sake of it would be a real cost for a diagnostic line. Both stay zero
+     * and the report below prints them as such, which is honest -- the fields
+     * exist to explain an ARM slowdown and say nothing about any other host.
+     */
+#endif
 
     ObtainSemaphore(&sd->mbox_lock);
     sd->mbox_msg[0] = AROS_LE2LONG(8 * 4);
