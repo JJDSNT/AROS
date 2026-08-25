@@ -578,8 +578,14 @@ void FillDirEntry(struct DirEntry *de, UBYTE attr, ULONG cluster,
     de->e.entry.create_time_tenth = ds.ds_Tick % (TICKS_PER_SECOND * 2)
         / (TICKS_PER_SECOND / 10);
 
-    de->e.entry.first_cluster_lo = cluster & 0xffff;
-    de->e.entry.first_cluster_hi = cluster >> 16;
+    /* Little-endian on the way out. Upstream converts these on read
+     * (FIRST_FILE_CLUSTER, lock.c) and not on write, which is a no-op on a
+     * little-endian host and a swapped field on a big-endian one.
+     * WRITE SIDE ONLY -- the read-side raw comparisons are deliberately left
+     * as upstream has them; substituting them as well is what a bisect
+     * identified as breaking the boot. See AI_context/issues/ISSUE-0007.md. */
+    de->e.entry.first_cluster_lo = AROS_WORD2LE(cluster & 0xffff);
+    de->e.entry.first_cluster_hi = AROS_WORD2LE(cluster >> 16);
 
     de->e.entry.file_size = 0;
 }
