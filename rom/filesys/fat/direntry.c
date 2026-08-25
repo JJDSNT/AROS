@@ -236,11 +236,13 @@ LONG GetDirEntryByCluster(struct DirHandle *dh, ULONG cluster,
     /* Start at the start */
     RESET_DIRHANDLE(dh);
 
-    /* Loop through the entries until we find a match */
+    /* Loop through the entries until we find a match. Decode the entry's
+     * field rather than encoding the wanted cluster: the two halves are
+     * stored little-endian on disk whatever the host is, and comparing them
+     * raw against a native value never matches on a big-endian one. */
     while ((err = GetNextDirEntry(dh, de, glob)) == 0)
     {
-        if (de->e.entry.first_cluster_hi == (cluster >> 16)
-            && de->e.entry.first_cluster_lo == (cluster & 0xffff))
+        if (FIRST_FILE_CLUSTER(de) == cluster)
         {
             D(bug("[fat] matched starting cluster at entry %ld, returning\n",
                 dh->cur_index));
@@ -580,10 +582,7 @@ void FillDirEntry(struct DirEntry *de, UBYTE attr, ULONG cluster,
 
     /* Little-endian on the way out. Upstream converts these on read
      * (FIRST_FILE_CLUSTER, lock.c) and not on write, which is a no-op on a
-     * little-endian host and a swapped field on a big-endian one.
-     * WRITE SIDE ONLY -- the read-side raw comparisons are deliberately left
-     * as upstream has them; substituting them as well is what a bisect
-     * identified as breaking the boot. See AI_context/issues/ISSUE-0007.md. */
+     * little-endian host and a swapped field on a big-endian one. */
     de->e.entry.first_cluster_lo = AROS_WORD2LE(cluster & 0xffff);
     de->e.entry.first_cluster_hi = AROS_WORD2LE(cluster >> 16);
 

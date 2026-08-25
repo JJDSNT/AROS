@@ -595,9 +595,11 @@ LONG OpRenameFile(struct ExtFileLock *sdirlock, UBYTE *sname,
      * entries for the new name, just overwrite the name */
 
     /* Make a new entry in the target dir */
+    /* CreateDirEntry() takes a native cluster number and encodes it, so hand
+     * it the decoded field rather than the raw halves. Reassembling them raw
+     * round-tripped only because the encode undid the missing decode. */
     if ((err = CreateDirEntry(&ddh, dname, dnamelen,
-        sde.e.entry.attr | ATTR_ARCHIVE,
-        (sde.e.entry.first_cluster_hi << 16) | sde.e.entry.first_cluster_lo,
+        sde.e.entry.attr | ATTR_ARCHIVE, FIRST_FILE_CLUSTER(&sde),
         &dde, glob)) != 0)
     {
         ReleaseDirHandle(&ddh, glob);
