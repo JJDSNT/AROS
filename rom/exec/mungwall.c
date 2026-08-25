@@ -204,10 +204,41 @@ APTR MungWall_Check(APTR memoryBlock, IPTR byteSize, struct TraceLocation *loc, 
          */
         if (header->mwh_magicid != MUNGWALL_HEADER_ID)
         {
+            const ULONG *w = (const ULONG *)header;
+            unsigned int i;
+
             bug("[MungWall] FreeMem(0x%p, %lu) from %s: no mungwall header"
                 " (pre-mungwall or foreign allocation) - freeing as-is\n",
                 memoryBlock, (unsigned long)byteSize,
                 loc && loc->function ? loc->function : "<unknown>");
+
+            /*
+             * Say what is there instead. A block allocated before mungwall
+             * came on reads as whatever the allocator left behind; one whose
+             * header was overwritten reads as somebody else's data; one that
+             * is all 0xDB is a wall, which means this pointer is not the
+             * start of an allocation at all. The three are worth telling
+             * apart, and the words are the only thing that tells them apart.
+             */
+            bug("[MungWall] header region at 0x%p:", header);
+            for (i = 0; i < MUNGWALL_BLOCK_SHIFT / sizeof(ULONG); i++)
+            {
+                if ((i & 3) == 0)
+                    bug("\n[MungWall]   +%02x:", (unsigned)(i * sizeof(ULONG)));
+                bug(" %08x", w[i]);
+            }
+            bug("\n");
+
+            /*
+             * Then ask every live allocation whether its walls are intact.
+             * A neighbour that overran its own block reports "Post-wall
+             * broken" with the task and caller that allocated it, which is
+             * the writer this whole exercise is looking for -- and finding it
+             * here, at the first sign of damage, is the point of turning
+             * mungwall on at all.
+             */
+            MungWall_Scan(NULL, loc, SysBase);
+
             return memoryBlock;
         }
 
