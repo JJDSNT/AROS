@@ -398,8 +398,12 @@ VOID DeleteObject(struct Handler *handler, struct Object *object)
             != NULL)
          {
             if(block->length != 0)
-               FreePooled(handler->muddy_pool, block,
-                  sizeof(struct Block) + block->length);
+            {
+               UPINT bsize = sizeof(struct Block) + block->length;
+
+               RAM_GUARD_CHECK("data block (delete)", block, bsize);
+               FreePooled(handler->muddy_pool, block, RAM_GUARD_TOTAL(bsize));
+            }
          }
       }
 
@@ -888,6 +892,22 @@ UPINT WriteData(struct Handler *handler, struct Opening *opening,
 
    while(remainder > 0 && error == 0)
    {
+      /*
+       * ISSUE-0037. block->length is a UWORD and block_pos a UPINT, so this
+       * subtraction promotes the first to int and then converts it to unsigned
+       * long: if block_pos ever exceeds block->length the result is not
+       * negative, it is enormous. The `block_length == 0` test below then
+       * fails, the loop never moves to the next block, write_length becomes
+       * the whole remainder, and the CopyMem() runs off the end of the block
+       * into whatever follows it in muddy_pool.
+       *
+       * Nothing has been shown to produce that state; this says so if it
+       * happens, which costs one comparison per block.
+       */
+      if(block_pos > block->length)
+         bug("[ram:guard] WriteData block_pos %lu > length %u (block %p)\n",
+            (unsigned long)block_pos, (unsigned)block->length, block);
+
       block_length = block->length - block_pos;
 
       /* Move on to next block if end of current block reached */
@@ -1300,9 +1320,11 @@ static struct Block *AddDataBlock(struct Handler *handler,
    while(block == NULL && alloc_size >= limit)
    {
       alloc_size = ((alloc_size - 1) & (~MEM_BLOCKMASK)) + MEM_BLOCKSIZE;
-      block = AllocPooled(handler->muddy_pool, alloc_size);
+      block = AllocPooled(handler->muddy_pool, RAM_GUARD_TOTAL(alloc_size));
       if(block == NULL)
          alloc_size >>= 1;
+      else
+         RAM_GUARD_SET(block, alloc_size);
    }
 
    /* Add the block to the end of the file */
@@ -1360,7 +1382,8 @@ static VOID FreeDataBlock(struct Handler *handler, struct Object *file,
    {
       alloc_size = sizeof(struct Block) + block->length;
       file->block_count -= alloc_size >> MEM_BLOCKSHIFT;
-      FreePooled(handler->muddy_pool, block, alloc_size);
+      RAM_GUARD_CHECK("data block", block, alloc_size);
+      FreePooled(handler->muddy_pool, block, RAM_GUARD_TOTAL(alloc_size));
    }
 
    return;
