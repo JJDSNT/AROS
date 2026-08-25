@@ -113,12 +113,31 @@ APTR Cache_CreateCache(APTR priv, ULONG hash_size, ULONG block_count,
 
         for(i = 0; i < block_count && success; i++)
         {
-            b = AllocVec(sizeof(struct BlockRange)
+            /*
+             * Room to push the data past a 32-byte boundary.
+             *
+             * These buffers are what the SD driver is handed, and it can DMA
+             * straight into them -- but only if they are 32-byte aligned,
+             * because the cache invalidate that follows a DMA read works on
+             * whole cache lines and an unaligned buffer would take its
+             * neighbours' dirty lines with it.
+             *
+             * They never are: the data starts immediately after the header
+             * inside one AllocVec, so its alignment is whatever
+             * sizeof(struct BlockRange) leaves. Measured under ISSUE-0051,
+             * 505 transfers out of 509 were rejected for alignment and copied
+             * through a bounce buffer instead, and that copy is a JITted word
+             * loop costing fifty-five times the DMA it replaces.
+             *
+             * Thirty-one bytes buys all of them the direct path.
+             */
+            b = AllocVec(sizeof(struct BlockRange) + 31
                 + (c->block_size << RANGE_SHIFT), MEMF_PUBLIC);
             b->use_count = 0;
             b->state = BS_EMPTY;
             b->num = 0;
-            b->data = (UBYTE *)b + sizeof(struct BlockRange);
+            b->data = (UBYTE *)((((IPTR)b + sizeof(struct BlockRange)) + 31)
+                & ~(IPTR)31);
 
             if(b != NULL)
                 c->blocks[i] = b;
