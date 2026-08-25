@@ -2,6 +2,10 @@ SetClock LOAD
 
 FailAt 21
 
+If EXISTS "C:BootProgress"
+    C:BootProgress DOS
+EndIf
+
 If NOT EXISTS "RAM:Clipboards"
     MakeDir "RAM:Clipboards"
 EndIf
@@ -53,6 +57,10 @@ Path "C:" "SYS:System" "S:" "SYS:Prefs" "SYS:Tools" "SYS:Utilities" QUIET
 
 If EXISTS "SYS:Tools/Commodities"
     Path "SYS:Tools/Commodities" QUIET ADD
+EndIf
+
+If EXISTS "C:BootProgress"
+    C:BootProgress STARTUP
 EndIf
 
 If EXISTS "SYS:Demos"
@@ -164,6 +172,10 @@ If EXISTS "S:User-Startup"
 EndIf
 
 If EXISTS "WANDERER:Wanderer"
+    If EXISTS "C:BootProgress"
+        C:BootProgress WANDERER
+    EndIf
+
     WANDERER:Wanderer
 
     If NOT ERROR
