@@ -1232,14 +1232,14 @@ diff -ruN mesa-20.0.8/src/mesa/main/ff_fragment_shader.cpp mesa-20.0.8.aros/src/
 @@ -49,6 +49,10 @@
  #include "program/prog_parameter.h"
  #include "program/prog_print.h"
- 
+ #include "program/prog_statevars.h"
+ #include "util/bitscan.h"
++
 +#ifdef __AROS__
 +#include <aros/debug.h>
 +#endif
-+
- #include "compiler/glsl/glsl_parser_extras.h"
- #include "compiler/glsl/ir.h"
- #include "compiler/glsl/ir_builder.h"
+ 
+ using namespace ir_builder;
 @@ -1134,6 +1138,17 @@
  
     _mesa_glsl_link_shader(ctx, p.shader_program);
