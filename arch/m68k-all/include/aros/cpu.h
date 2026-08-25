@@ -27,6 +27,16 @@
 
 #define AROS_SLOWSTACKFORMAT 1
 
+/*
+    A set of CPUs, as a bitmask.
+
+    Every other maintained architecture defines this -- arm, aarch64, riscv and
+    riscv64 as unsigned int, i386 and x86_64 as void * -- and m68k defined it
+    nowhere, so generic code carrying a cpumask_t field simply did not compile
+    for this architecture.
+*/
+typedef unsigned int    cpumask_t;
+
 #define AROS_NOFPU 1
 
 /* do we need a function attribute to get parameters on the stack? */
