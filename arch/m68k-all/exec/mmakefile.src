@@ -40,6 +40,27 @@ AFILES=newstackswap stackswap \
        preserveall \
        debug
 
+# The Emu68 port replaces the Exec context backend -- arch/m68k-emu68/exec
+# carries a 68-byte task frame that is self-contained, where the scheme here
+# balances only while entry and exit are paired.
+#
+# Both mmakefiles build into the same object path, and %build_archspecific has
+# no notion of one overriding the other: they race, and whichever rule runs
+# last wins. That is not a theoretical concern. On 2026-08-07 a full rebuild
+# reversed the order for the first time, the 66-byte objects went into the ELF
+# next to a kernel_cpu.c that had deliberately removed m68k_SwitchTail and
+# m68k_DispatchFrame, and the boot jumped to address zero 570 ms in. Emu68's
+# loader had said so plainly -- "Undefined symbol 'm68k_DispatchFrame'" -- and
+# nothing was reading it.
+#
+# So do not offer them at all for this target. m68k-amiga needs no such thing:
+# this is the first m68k target to want a different scheduler, which is why
+# the collision had never surfaced.
+ifeq ($(ARCH),emu68)
+FILES  := $(filter-out preparecontext,$(FILES))
+AFILES := $(filter-out switch dispatch,$(AFILES))
+endif
+
 USER_INCLUDES := $(PRIV_EXEC_INCLUDES)
 USER_AFLAGS := -I$(GENINCDIR)
 TARGET_ISA_AFLAGS:=$(ISA_MC68060_FLAGS)
