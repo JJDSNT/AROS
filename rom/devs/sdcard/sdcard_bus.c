@@ -40,6 +40,39 @@
 
 /* Generic "Bus Unit" Functions */
 
+/*
+ * On this port the card is the boot medium and PIO is a deliberate choice, so
+ * what it costs is worth knowing on every boot rather than on request.
+ */
+#if defined(__EMU68__)
+#define SDCARD_PIO_ACCOUNTING
+#endif
+
+#if defined(SDCARD_PIO_ACCOUNTING)
+/*
+ * How much of a boot is spent moving card bytes a longword at a time?
+ *
+ * This brackets the PIO word loop below and nothing else -- not the command
+ * setup, not the inter-block polling -- because that loop is precisely what a
+ * DMA path would replace. The number it produces is therefore the *ceiling* on
+ * what ISSUE-0013 could ever be worth, which is the question that gates it.
+ *
+ * A 512-byte block is 128 MMIO reads, each executed as JITted m68k code, so
+ * this is the one place where the choice of PIO is paid for per longword.
+ *
+ * SYSTIMER_CLO is 1 MHz, so the accumulator is in microseconds and wraps after
+ * about 71 minutes -- far longer than any boot being measured. Reporting is
+ * per megabyte rather than per transfer so the instrument does not perturb
+ * what it measures; serial output at block rate would dominate the result.
+ */
+#define SDCARD_PIO_REPORT_BYTES (1UL << 20)
+
+static ULONG sdcard_pio_us = 0;
+static ULONG sdcard_pio_bytes = 0;
+static ULONG sdcard_pio_blocks = 0;
+static ULONG sdcard_pio_next = SDCARD_PIO_REPORT_BYTES;
+#endif
+
 /* How long a single block may keep the PIO transfer waiting */
 #define SDHCI_DATA_TIMEOUT_US   1000000
 
@@ -1056,6 +1089,9 @@ ULONG FNAME_SDCBUS(FinishData)(struct TagItem *DataTags, struct sdcard_Bus *bus)
     ULONG               waitStart = 0;
     BOOL                waiting = FALSE;
     ULONG               retVal = 0;
+#if defined(SDCARD_PIO_ACCOUNTING)
+    ULONG               pioStart;
+#endif
 
     DFUNCS(bug("[SDBus%02u] %s()\n", bus->sdcb_BusNum, __PRETTY_FUNCTION__));
 
@@ -1126,6 +1162,9 @@ ULONG FNAME_SDCBUS(FinishData)(struct TagItem *DataTags, struct sdcard_Bus *bus)
                 volatile ULONG *dataPtr = (volatile ULONG *)sdData;
 
                 DTRANS(bug("[SDBus%02u] %s: Attempting to %s %dbytes\n", bus->sdcb_BusNum, __PRETTY_FUNCTION__, ((sdDataMode == MMC_DATA_READ) ? "read" : "write"), tranlen));
+#if defined(SDCARD_PIO_ACCOUNTING)
+                pioStart = sdcard_CurrentTime();
+#endif
                 if (sdDataMode == MMC_DATA_READ)
                 {
                     for (currword = 0; currword < tranwords; currword++)
@@ -1140,6 +1179,19 @@ ULONG FNAME_SDCBUS(FinishData)(struct TagItem *DataTags, struct sdcard_Bus *bus)
                         bus->sdcb_IOWriteLong(SDHCI_BUFFER, dataPtr[currword], bus);
                     }
                 }
+#if defined(SDCARD_PIO_ACCOUNTING)
+                sdcard_pio_us += sdcard_CurrentTime() - pioStart;
+                sdcard_pio_bytes += tranlen;
+                sdcard_pio_blocks++;
+                if (sdcard_pio_bytes >= sdcard_pio_next)
+                {
+                    bug("[SDBus%02u] PIO: %lu KiB in %lu ms, %lu blocks\n",
+                        bus->sdcb_BusNum, (unsigned long)(sdcard_pio_bytes >> 10),
+                        (unsigned long)(sdcard_pio_us / 1000),
+                        (unsigned long)sdcard_pio_blocks);
+                    sdcard_pio_next += SDCARD_PIO_REPORT_BYTES;
+                }
+#endif
                 sdData += tranlen;
                 sdDataLen -= tranlen;
                 waiting = FALSE;
