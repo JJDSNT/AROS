@@ -185,12 +185,37 @@ APTR MungWall_Check(APTR memoryBlock, IPTR byteSize, struct TraceLocation *loc, 
 
         D(bug("[MungWall] Freeing %u bytes at 0x%p\n", byteSize, memoryBlock);)
 
-        /* Align size and block to the requirements (needed because of AllocAbs) */
-        byteSize += (IPTR)memoryBlock & (MEMCHUNK_TOTAL - 1);
-        memoryBlock = (APTR)AROS_ROUNDDOWN2((IPTR)memoryBlock, MEMCHUNK_TOTAL);
-
-        /* Take address of mungwall header */
+        /*
+         * Believe the pointer as given, first.
+         *
+         * The rounding below exists for AllocAbs, which can hand back an
+         * address inside a chunk rather than the chunk's own start. It is
+         * wrong for everything else the moment the allocator's alignment is
+         * finer than MEMCHUNK_TOTAL, and on m68k it is: MEMCHUNK_TOTAL is
+         * sizeof(struct MemChunk) = 8, while AROS_WORSTALIGN is 4 and TLSF
+         * hands out 4-aligned blocks accordingly. Rounding a perfectly good
+         * 4-aligned pointer down to 8 moves the header lookup four bytes too
+         * low, so the magic is not where it is looked for and a healthy
+         * allocation is reported as having no header at all -- after which
+         * the rounded pointer goes to FreeMem and TLSF frees a block header
+         * that is really somebody's wall.
+         *
+         * That is not a hypothesis. A Pi 3 run printed the region and the
+         * header was sitting four bytes above, whole: magic 0x1adebca1,
+         * allocsize 68 for an AllocVec of 68, owner exactly the task doing
+         * the free.
+         *
+         * So look where the caller pointed. Only if there is no header there
+         * do the AllocAbs alignment and look again.
+         */
         header = memoryBlock - MUNGWALL_BLOCK_SHIFT;
+
+        if (header->mwh_magicid != MUNGWALL_HEADER_ID)
+        {
+            byteSize += (IPTR)memoryBlock & (MEMCHUNK_TOTAL - 1);
+            memoryBlock = (APTR)AROS_ROUNDDOWN2((IPTR)memoryBlock, MEMCHUNK_TOTAL);
+            header = memoryBlock - MUNGWALL_BLOCK_SHIFT;
+        }
 
         /*
          * A block allocated before mungwall was switched on has no
