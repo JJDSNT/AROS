@@ -4,6 +4,8 @@
     Desc: Discover all mountable partitions
 */
 
+#define DEBUG 1
+
 #include <string.h>
 #include <stdlib.h>
 
