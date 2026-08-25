@@ -665,10 +665,49 @@ void internal_ChildWait(struct Task *task, struct DosLibrary * DOSBase)
 }
 
 
+/*
+ * et_Parent is a raw Task pointer cached for the whole life of the child.
+ * Nothing in exec guarantees the task it names still exists when the child
+ * finally dies, and both users of it below write through it -- a store into
+ * pr_Flags and a Signal() that relinks the task between TaskWait and
+ * TaskReady.  Through a freed parent that is a wild write, not a wild read,
+ * so it damages the heap silently and the crash surfaces much later in some
+ * other allocation.
+ *
+ * Report it instead of following it.  A live Process still carries its node
+ * type; freed memory does not, and under mungwall it reads back as 0xDB.
+ * This is a diagnostic for ISSUE-0037, not a lifetime fix -- the fix belongs
+ * in whoever left the pointer dangling.
+ */
+static struct Process *liveParent(struct Task *task, const char *what)
+{
+    struct Process *parent = (struct Process *)(GetETask(task)->et_Parent);
+
+    if (parent == NULL)
+    {
+        bug("[DOS] %s: %s has no parent recorded\n",
+            what, task->tc_Node.ln_Name ? task->tc_Node.ln_Name : "<unnamed>");
+        return NULL;
+    }
+
+    if (parent->pr_Task.tc_Node.ln_Type != NT_PROCESS)
+    {
+        bug("[DOS] %s: %s points at a dead parent %p (ln_Type=0x%02x)\n",
+            what, task->tc_Node.ln_Name ? task->tc_Node.ln_Name : "<unnamed>",
+            parent, parent->pr_Task.tc_Node.ln_Type);
+        return NULL;
+    }
+
+    return parent;
+}
+
 void internal_ChildFree(APTR tid, struct DosLibrary * DOSBase)
 {
     struct Task    *task   = (struct Task *)tid;
-    struct Process *parent = (struct Process *)(GetETask(task)->et_Parent);
+    struct Process *parent = liveParent(task, "ChildFree");
+
+    if (parent == NULL)
+        return;
 
     D(bug("Awakening the parent task %p (called %s)\n", parent, parent->pr_Task.tc_Node.ln_Name));
 
@@ -944,7 +983,10 @@ skip_native_entry:
      */
     if (me->pr_Flags & PRF_NOTIFYONDEATH)
     {
-        Signal(GetETask(me)->et_Parent, SIGF_CHILD);
+        struct Process *parent = liveParent(&me->pr_Task, "NotifyOnDeath");
+
+        if (parent != NULL)
+            Signal(&parent->pr_Task, SIGF_CHILD);
     }
 
     CloseLibrary((APTR)DOSBase);
