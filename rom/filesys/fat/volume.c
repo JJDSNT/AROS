@@ -599,9 +599,11 @@ LONG FormatFATVolume(const UBYTE *name, UWORD len, struct Globals *glob)
     ebpb->bs_bootsig = 0x29;
 
     /* Generate a pseudo-random serial number. Not the original algorithm,
-     * but it shouldn't matter */
+     * but it shouldn't matter. Encoded on the way out, because the mount path
+     * decodes it (AROS_LE2LONG on bs_volid above): written natively, the
+     * serial on the card is not the one this volume reports. */
     ReadEClock(&eclock);
-    ebpb->bs_volid = FastRand(eclock.ev_lo ^ eclock.ev_hi);
+    ebpb->bs_volid = AROS_LONG2LE(FastRand(eclock.ev_lo ^ eclock.ev_hi));
 
     /* Copy volume name in */
     for (i = 0; i < FAT_MAX_SHORT_NAME; i++)
