@@ -1237,6 +1237,7 @@ diff -ruN mesa-20.0.8/src/mesa/main/ff_fragment_shader.cpp mesa-20.0.8.aros/src/
 +
 +#ifdef __AROS__
 +#include <aros/debug.h>
++#undef DEBUG
 +#endif
  
  using namespace ir_builder;
