@@ -375,6 +375,9 @@ AC_OUTPUT(Makefile
           Drivers/WASAPI/Makefile
           Drivers/RPiPWM/Makefile
           Drivers/RPiHDMI/Makefile
+          Drivers/hdmiaudio/Makefile
+          Drivers/i2saudio/Makefile
+          Drivers/pwmaudio/Makefile
           Drivers/RPiI2S/Makefile
           Drivers/NVHDMI/Makefile
           Examples/Makefile
