@@ -1195,3 +1195,26 @@ diff -ruN mesa-20.0.8/src/gallium/drivers/vc4/vc4_uniforms.c mesa-20.0.8.aros/sr
  }
  
  static void
+diff -ruN mesa-20.0.8/src/util/ralloc.c mesa-20.0.8.aros/src/util/ralloc.c
+--- mesa-20.0.8/src/util/ralloc.c	2020-06-12 01:21:16.000000000 +0000
++++ mesa-20.0.8.aros/src/util/ralloc.c	2026-08-25 11:15:00.000000000 -0300
+@@ -28,6 +28,7 @@
+ #include <string.h>
+ #include <stdint.h>
+ 
++#include "os_memory.h"
+ /* Some versions of MinGW are missing _vscprintf's declaration, although they
+  * still provide the symbol in the import library. */
+ #ifdef __MINGW32__
+@@ -116,7 +117,8 @@
+ void *
+ ralloc_size(const void *ctx, size_t size)
+ {
+-   void *block = malloc(size + sizeof(ralloc_header));
++   void *block = os_malloc_aligned(size + sizeof(ralloc_header),
++                                   __alignof__(ralloc_header));
+    ralloc_header *info;
+    ralloc_header *parent;
+ 
+@@ -296,7 +298,7 @@
+    if (info->destructor != NULL)
