@@ -9,6 +9,7 @@ EXEDIR  := $(AROS_TESTS)/smp
 
 #MM- test-smp : test-smp-smp-smallpt
 #MM- test-smp-quick : test-smp-smp-smallpt-quick
+#MM test-smp-smp-smallpt : linklibs-libatomic
 
 #USER_CFLAGS := $(PARANOIA_CFLAGS)
 
