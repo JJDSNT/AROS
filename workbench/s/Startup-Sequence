@@ -108,6 +108,15 @@ AddDataTypes REFRESH QUIET
 If EXISTS "C:PsdStackLoader"
     PsdStackLoader >NIL:
 EndIf
+; A host controller in DEVS:USBHardware is not found by itself: PsdStackLoader
+; starts the stack and restores saved preferences, but a machine that has never
+; had Poseidon configured has no hardware in them. Tell it about the controller
+; that is actually present, if one is.
+If EXISTS "DEVS:USBHardware/usb2otg.device"
+    Echo "starting AddUSBHardware" >"SDCARD0P0:usb-hardware.log"
+    AddUSBHardware DEVS:USBHardware/usb2otg.device >>"SDCARD0P0:usb-hardware.log"
+    Echo "finished AddUSBHardware" >>"SDCARD0P0:usb-hardware.log"
+EndIf
 If EXISTS "C:BTStackLoader"
     BTStackLoader >NIL:
 EndIf
