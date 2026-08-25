@@ -11353,8 +11353,24 @@ printf '%s\n' "$darwin_sdk_path" >&6; }
                 aros_isa_flags="$""(ISA_MC68040_FLAGS)"
                 aros_target_mkdep="$aros_target_mkdep -D__GNUC__ -D__mc68000__ -D__EMU68__"
                 aros_config_cppflags="$aros_config_cppflags -D__EMU68__"
-                aros_config_cflags="$aros_config_cflags $""(CFLAGS_NO_STRICT_ALIASING) $""(CFLAGS_FREESTANDING) $""(CFLAGS_OMIT_FP) $""(CFLAGS_BUILTIN)"
-                aros_config_cxxflags="$aros_config_cxxflags $""(CFLAGS_NO_STRICT_ALIASING) $""(CFLAGS_OMIT_FP) $""(CFLAGS_BUILTIN)"
+                # Frame pointers are omitted by default: %a6 is a register the
+                # JIT would rather have, and this target is size-optimised.
+                #
+                # BELLATRIX_FRAME_POINTERS=1 keeps them instead, for the whole
+                # target. KrnBacktraceFromFrame() walks the link/unlk chain, so
+                # without this every backtrace stops at the frame it was handed
+                # -- and the frame worth seeing is always in some other module
+                # than the one that detected the fault. aarch64, x86_64 and
+                # riscv64 all pass CFLAGS_NO_OMIT_FP unconditionally for the
+                # same reason; m68k makes it a switch because here it is paid
+                # in JITted code.
+                if test "x$BELLATRIX_FRAME_POINTERS" = "x1"; then
+                    aros_emu68_fp_cflags="$""(CFLAGS_NO_OMIT_FP)"
+                else
+                    aros_emu68_fp_cflags="$""(CFLAGS_OMIT_FP)"
+                fi
+                aros_config_cflags="$aros_config_cflags $""(CFLAGS_NO_STRICT_ALIASING) $""(CFLAGS_FREESTANDING) $aros_emu68_fp_cflags $""(CFLAGS_BUILTIN)"
+                aros_config_cxxflags="$aros_config_cxxflags $""(CFLAGS_NO_STRICT_ALIASING) $aros_emu68_fp_cflags $""(CFLAGS_BUILTIN)"
                 aros_target_strip_flags="-R.comment --strip-debug"
                 if test "$optimization" = "default"; then
                     optimization_level=$toolchain_size_opt_lvl
