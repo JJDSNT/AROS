@@ -1264,7 +1264,7 @@ diff -ruN mesa-20.0.8/src/util/ralloc.c mesa-20.0.8.aros/src/util/ralloc.c
        info->destructor(PTR_FROM_HEADER(info));
  
 -   free(info);
-++   os_free_aligned(info);
++   os_free_aligned(info);
  }
  
  void
