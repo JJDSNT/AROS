@@ -74,7 +74,7 @@ BYTE vc4_wait_enter(struct vc4galliumstaticdata *sd)
     {
         sd->vblank_waiter_sig = sig;
         /* Publish the sig before the task pointer the IRQ server tests. */
-        __asm__ __volatile__("dmb sy" ::: "memory");
+        __sync_synchronize();
         sd->vblank_waiter = FindTask(NULL);
     }
 
@@ -86,7 +86,7 @@ void vc4_wait_leave(struct vc4galliumstaticdata *sd, BYTE sig)
     if (sig >= 0)
     {
         sd->vblank_waiter = NULL;
-        __asm__ __volatile__("dmb sy" ::: "memory");
+        __sync_synchronize();
         FreeSignal(sig);
     }
     ReleaseSemaphore(&sd->wait_gate);

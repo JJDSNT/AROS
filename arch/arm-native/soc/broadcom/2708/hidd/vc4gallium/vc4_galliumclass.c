@@ -69,7 +69,11 @@ struct vc4gfx_overlay
 
 /* ---- DMA helpers ---- */
 
-static inline void __gallium_dsb(void) { asm volatile("dsb sy" ::: "memory"); }
+/* A full barrier without naming an ARM instruction: m68k gas reads `dsb` as
+ * the MRI define-storage directive and fails as ".space specifies non-absolute
+ * value". Fifth driver in this tree to hit it -- patches 0013, 0025, 0027 and
+ * the vc4gfx one. __sync_synchronize() is the compiler's own full barrier. */
+static inline void __gallium_dsb(void) { __sync_synchronize(); }
 
 /* BCM system timer ticks at 1 MHz — use it for real microsecond budgets
  * instead of CPU-clock-dependent spin counts. */
@@ -82,7 +86,9 @@ static inline void gallium_udelay(ULONG usec)
 {
     ULONG start = gallium_now_us();
     while ((gallium_now_us() - start) < usec)
-        asm volatile("nop");
+        ;   /* the body was asm("nop"), a spin hint with no portable spelling
+             * and nothing to do here: the loop already reads a hardware timer
+             * every pass, which is barrier enough against being optimised out */
 }
 
 /*
