@@ -1198,7 +1198,7 @@ diff -ruN mesa-20.0.8/src/gallium/drivers/vc4/vc4_uniforms.c mesa-20.0.8.aros/sr
 diff -ruN mesa-20.0.8/src/util/ralloc.c mesa-20.0.8.aros/src/util/ralloc.c
 --- mesa-20.0.8/src/util/ralloc.c	2020-06-12 01:21:16.000000000 +0000
 +++ mesa-20.0.8.aros/src/util/ralloc.c	2026-08-25 11:15:00.000000000 -0300
-@@ -28,6 +28,7 @@
+@@ -28,6 +28,8 @@
  #include <string.h>
  #include <stdint.h>
  
@@ -1207,6 +1207,14 @@ diff -ruN mesa-20.0.8/src/util/ralloc.c mesa-20.0.8.aros/src/util/ralloc.c
  /* Some versions of MinGW are missing _vscprintf's declaration, although they
   * still provide the symbol in the import library. */
  #ifdef __MINGW32__
+@@ -73,6 +75,7 @@
+    struct ralloc_header *next;
+ 
+    void (*destructor)(void *);
++   size_t size;
+ };
+ 
+ typedef struct ralloc_header ralloc_header;
 @@ -116,7 +117,8 @@
  void *
  ralloc_size(const void *ctx, size_t size)
@@ -1216,6 +1224,40 @@ diff -ruN mesa-20.0.8/src/util/ralloc.c mesa-20.0.8.aros/src/util/ralloc.c
 +                                   __alignof__(ralloc_header));
     ralloc_header *info;
     ralloc_header *parent;
+ 
+@@ -132,6 +135,7 @@
+    info->prev = NULL;
+    info->next = NULL;
+    info->destructor = NULL;
++   info->size = size;
+ 
+    parent = ctx != NULL ? get_header(ctx) : NULL;
+ 
+@@ -160,13 +164,18 @@
+    ralloc_header *child, *old, *info;
+ 
+    old = get_header(ptr);
+-   info = realloc(old, size + sizeof(ralloc_header));
++   info = os_malloc_aligned(size + sizeof(ralloc_header),
++                            __alignof__(ralloc_header));
+ 
+    if (info == NULL)
+       return NULL;
+ 
++   memcpy(info, old, sizeof(ralloc_header) + MIN2(old->size, size));
++   info->size = size;
++
+    /* Update parent and sibling's links to the reallocated node. */
+    if (info != old && info->parent != NULL) {
+       if (info->parent->child == old)
+@@ -184,6 +193,8 @@
+    for (child = info->child; child != NULL; child = child->next)
+       child->parent = info;
+ 
++   os_free_aligned(old);
++
+    return PTR_FROM_HEADER(info);
+ }
  
 @@ -296,7 +298,7 @@
     if (info->destructor != NULL)
