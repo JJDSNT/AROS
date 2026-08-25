@@ -268,7 +268,9 @@
     */
     if (StdCBase->startup_errorptr == NULL)
     {
-        kprintf("[%s] %s: Trying to exit without proper initialization\n", STDCNAME, __func__);
+        kprintf("[%s] %s: exit without startup: normal=%ld code=%ld caller=%p origin=%p\n",
+            STDCNAME, __func__, normal, retcode, __builtin_return_address(0),
+            __builtin_return_address(1));
         Alert(AT_DeadEnd | AG_BadParm);
     }
 
