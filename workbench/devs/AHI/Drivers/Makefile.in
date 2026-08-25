@@ -92,6 +92,20 @@ SUBDIRS		+= RPiPWM
 SUBDIRS		+= RPiHDMI
 SUBDIRS		+= RPiI2S
 endif
+#
+# Bellatrix: the same hardware reached from m68k under Emu68.
+#
+# hdmiaudio is our copy of RPiHDMI, ported to m68k -- the ARM memory barriers
+# it emitted around every register access replaced by the compiler barriers
+# arch/m68k-emu68/include/asm/cpu.h defines, and the Pi 4 / Pi 5 device-tree
+# probe dropped along with the SoC tables it filled. The RPi* drivers above
+# stay arm/aarch64: they are not ours and this target is not in their filter.
+#
+ifneq ($(filter m68k,$(host_cpu)),)
+SUBDIRS		+= hdmiaudio
+SUBDIRS		+= i2saudio
+SUBDIRS		+= pwmaudio
+endif
 endif
 
 all:
