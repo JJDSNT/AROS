@@ -43,6 +43,7 @@ const struct TagItem wbIcon_DrawTags[] = {
     { TAG_DONE },
 };
 
+__attribute__((noinline))
 static void wbIcon_GetRectangle(struct WorkbookBase *wb, struct wbIcon *my,
     struct Rectangle *rect)
 {
