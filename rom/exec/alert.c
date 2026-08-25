@@ -15,6 +15,10 @@
 #include "exec_util.h"
 #include "etask.h"
 
+/* Defined in systemalert.c, which declares it locally rather than in a header. */
+void Alert_DisplayKrnAlert(struct Task *task, ULONG alertNum, APTR location, APTR stack, UBYTE type, APTR data,
+        struct ExecBase *SysBase);
+
 /*****************************************************************************
 
     NAME */
@@ -139,6 +143,24 @@ void Exec_ExtAlert(ULONG alertNum, APTR location, APTR stack, UBYTE type, APTR d
          */
         usesystemalert = TRUE;
     }
+
+    /*
+     * Put the alert on the debug channel before anything is displayed.
+     *
+     * Alert() has two exits and only one of them says anything on serial. When
+     * Intuition is up, Exec_UserAlert() draws the requester and the machine
+     * carries on, so everything the requester knows -- the alert code, the task,
+     * the PC, the register dump -- exists only on a screen, and on a headless or
+     * photographed boot it is lost. Exec_SystemAlert() is reached only when the
+     * requester cannot be drawn, which is exactly when the machine is in no
+     * state to be asked questions.
+     *
+     * So log first, then display. Alert_DisplayKrnAlert() builds the same text
+     * Exec_SystemAlert() would and hands it to KrnDisplayAlert(), whose generic
+     * implementation prints it and returns -- no halt, no reboot, no dependency
+     * on Intuition being alive.
+     */
+    Alert_DisplayKrnAlert(task, alertNum, location, stack, type, data, SysBase);
 
     /*
      * If we are running in user mode we should first try to report a problem
