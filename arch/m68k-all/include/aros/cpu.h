@@ -117,7 +117,24 @@ extern void aros_not_implemented ();
     Not so much, I think (schulz) ;-))
 */
 
-#define AROS_STACKSIZE  0x4000
+/*
+ * 16 KB made m68k the outlier in this tree by a factor of two and a half:
+ *
+ *     i386-all     40960      ppc-all      40960
+ *     riscv-all    40960      x86_64-all   40960
+ *     ppc-morphos  32768      m68k-all     16384
+ *
+ * It is a figure from machines with 512 KB of RAM in them, and this target has
+ * 840 MB. With a frame validator in the scheduler, WANDERER:Wanderer was caught
+ * writing its persistent task frame below tc_SPLower -- outside its own stack
+ * -- 97 times in one boot, after which everything the scheduler saved and
+ * restored belonged to something else. See AI_context/issues/ISSUE-0014.md.
+ *
+ * 40960 matches every target here that is not MorphOS. The measurement that
+ * justified raising it at all was taken at 64 KB, deliberately above them so
+ * the test had headroom to walk back from.
+ */
+#define AROS_STACKSIZE  0xA000
 
 //#define AROS_NEEDS___MAIN
 
