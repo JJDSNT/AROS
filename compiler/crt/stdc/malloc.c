@@ -145,7 +145,7 @@ int __init_memstuff(struct StdCIntBase *StdCBase)
         ctx = AllocMem(sizeof(*ctx), MEMF_PUBLIC | MEMF_CLEAR);
         if (ctx)
         {
-            ctx->pool = CreatePool(MEMF_ANY | MEMF_SEM_PROTECTED, 65536L, 4096L);
+            ctx->pool = CreatePool(MEMF_ANY | MEMF_SEM_PROTECTED, 1024L * 1024L, 4096L);
             if (ctx->pool)
             {
                 ctx->task = me;
