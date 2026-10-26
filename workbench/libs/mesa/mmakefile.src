@@ -35,6 +35,7 @@ include $(SRCDIR)/$(CURDIR)/mesa.cfg
 # linklib before mesa3dgl-library consumes it.
 #MM- mesa3dgl-library : mesa3dgl-galliumcore-$(AROS_TARGET_ARCH)
 #MM- mesa3dgl-galliumcore-raspi : linklibs-galliumcoreapi
+#MM- mesa3dgl-galliumcore-emu68 : linklibs-galliumcoreapi
 
 SHARED_LIB_SOURCES = \
             emul_arosc \
@@ -50,7 +51,7 @@ SHARED_LIB_SOURCES = \
 # target too, where the vc4 hidd (and with it the core table this file
 # anchors) is not built. Excluded elsewhere so libc symbols stay
 # untouched.
-ifeq ($(AROS_TARGET_ARCH),raspi)
+ifneq ($(filter raspi emu68,$(AROS_TARGET_ARCH)),)
 SHARED_LIB_SOURCES += aros_drm_shim
 # Bridge ABI header (shared with the hidd), needed by aros_drm_shim.c.
 USER_INCLUDES += -I$(SRCDIR)/arch/arm-native/soc/broadcom/2708/hidd/vc4gallium
