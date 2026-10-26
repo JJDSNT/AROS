@@ -400,12 +400,29 @@ static void rx_deliver(LIBBASETYPEPTR LIBBASE, struct bwfm_unit *unit,
     }
     ReleaseSemaphore(&unit->lock);
 
-    /* IP/ARP flood the log and have a reader by definition; anything else is
-     * worth a line, because a frame nobody reads (EAPOL, say) is silently lost. */
+    /*
+     * IP/ARP flood the log and have a reader by definition; anything else is
+     * worth a line, because a frame nobody reads (EAPOL, say) is silently lost.
+     *
+     * Unconditional with DEBUG 0, and bounded, because this is the only line
+     * that can tell three states apart when a WPA association loops forever:
+     * EAPOL arriving and delivered, EAPOL arriving with nobody reading it, and
+     * EAPOL never arriving at all. The first is a working handshake path, the
+     * second a defect here, the third a defect below us. Silence looks the
+     * same for all three.
+     */
     if (packet_type != 0x0800 && packet_type != 0x0806 && packet_type != 0x86dd)
-        D(bug("[bwfm.device] type 0x%04x len %u -> %s\n",
-              (unsigned)packet_type, (unsigned)len,
-              delivered ? "opener" : "NO READER (dropped)"));
+    {
+        static ULONG shown = 0;
+
+        if (shown < 32)
+        {
+            bug("[WIFI:DEV] rx type 0x%04x len %u -> %s\n",
+                (unsigned)packet_type, (unsigned)len,
+                delivered ? "opener" : "NO READER (dropped)");
+            shown++;
+        }
+    }
 }
 
 /*
