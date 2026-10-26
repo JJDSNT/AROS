@@ -24,6 +24,14 @@ ifneq ($(ROM_OPTIMIZATION_CFLAGS),)
 OPTIMIZATION_CFLAGS := $(ROM_OPTIMIZATION_CFLAGS)
 endif
 
+# CONMain() is large enough that GCC 6.5 runs out of m68k address registers
+# ("unable to find a register to spill in class ADDR_REGS") once %a6 is kept
+# as a frame pointer. m68k targets omit it by default; a target that keeps it
+# for backtraces gives it up for this module.
+ifeq ($(AROS_TARGET_CPU),m68k)
+USER_CFLAGS += $(CFLAGS_OMIT_FP)
+endif
+
 %build_module mmake=kernel-fs-con \
     conffile=con_handler.conf modname=con modtype=handler \
     files="$(FILES)"
