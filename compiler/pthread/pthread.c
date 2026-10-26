@@ -180,11 +180,14 @@ static int __m68k_sync_val_compare_and_swap(int *v, int o, int n)
 
 static int __m68k_sync_lock_test_and_set(int *v, int n)
 {
+    int old;
+
     Disable();
+    old = *v;
     (*v) = (n);
     Enable();
 
-    return n;
+    return old;
 }
 #undef __sync_lock_test_and_set
 #define __sync_lock_test_and_set(v, n) __m68k_sync_lock_test_and_set(v, n)
