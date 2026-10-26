@@ -632,8 +632,15 @@ AROS_LH2(struct Library *, OpenLibrary,
     LDReleaseObject(object, SysBase);
 
     if (!library)
-        bug("[LDDemon] OpenLibrary(\"%s\", %u) opened but returned NULL\n",
-            libname, version);
+    {
+        struct Task *caller = FindTask(NULL);
+
+        bug("[LDDemon] OpenLibrary(\"%s\", %u) opened but returned NULL; "
+            "caller=%p task=%s\n",
+            libname, version, __builtin_return_address(0),
+            (caller != NULL && caller->tc_Node.ln_Name != NULL)
+                ? caller->tc_Node.ln_Name : "<unnamed>");
+    }
 
     return library;
 
