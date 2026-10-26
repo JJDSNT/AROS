@@ -82,7 +82,11 @@ char *FormatMMContext(char *buffer, struct MMContext *ctx, struct ExecBase *SysB
 
     /* Print MemHeader details */
     buffer = NewRawDoFmt("\nMemHeader 0x%p (0x%p - 0x%p)", (VOID_FUNC)RAWFMTFUNC_STRING, buffer, ctx->mh, ctx->mh->mh_Lower, ctx->mh->mh_Upper) - 1;
-    if ((IPTR)ctx->mh->mh_First & (MEMCHUNK_TOTAL - 1))
+    /* Same split as the check in memory_nommu.c: the address answers to
+     * AROS_WORSTALIGN, the sizes to MEMCHUNK_TOTAL. Reporting an address as
+     * unaligned when the allocator now accepts it would just be misleading.
+     * ISSUE-0052. */
+    if ((IPTR)ctx->mh->mh_First & (AROS_WORSTALIGN - 1))
         buffer = NewRawDoFmt("\n- Unaligned first chunk address (0x%p)", (VOID_FUNC)RAWFMTFUNC_STRING, buffer, ctx->mh->mh_First) - 1;
 
     if (ctx->mh->mh_Free & (MEMCHUNK_TOTAL - 1))
@@ -446,7 +450,21 @@ static ULONG memAlerts[] =
  */
 static BOOL validateHeader(struct MemHeader *mh, UBYTE op, APTR addr, IPTR size, struct TraceLocation *tp, struct ExecBase *SysBase)
 {
-    if (((IPTR)mh->mh_First & (MEMCHUNK_TOTAL - 1)) || (mh->mh_Free & (MEMCHUNK_TOTAL - 1)) ||        /* 1 */
+    /*
+     * Address against AROS_WORSTALIGN, sizes against MEMCHUNK_TOTAL.
+     *
+     * See the long note in memory_nommu.c's stdAlloc: MEMCHUNK_TOTAL is
+     * max(AROS_WORSTALIGN, sizeof(struct MemChunk)), so on m68k it is 8
+     * because a MemChunk is two longwords -- not because the target aligns to
+     * 8. It does not; AROS_WORSTALIGN is 4. Testing an address against it
+     * refuses addresses that are correct by this target's own ABI, and that
+     * is what stops a program with a private MemHeader -- ordinary Amiga
+     * practice -- from making its first Allocate(). ISSUE-0052.
+     *
+     * mh_Free stays on MEMCHUNK_TOTAL: it is a size, and a free count that is
+     * not a whole number of chunks really is inconsistent.
+     */
+    if (((IPTR)mh->mh_First & (AROS_WORSTALIGN - 1)) || (mh->mh_Free & (MEMCHUNK_TOTAL - 1)) ||        /* 1 */
     (mh->mh_First &&
      (((APTR)mh->mh_First < mh->mh_Lower) || ((APTR)mh->mh_First + mh->mh_Free > mh->mh_Upper))))    /* 2 */
     {
@@ -481,7 +499,15 @@ static BOOL validateHeader(struct MemHeader *mh, UBYTE op, APTR addr, IPTR size,
  * 1. Both mc_Next and mc_Bytes must me MEMCHUNK_TOTAL-aligned, and mc_Bytes can not be zero.
  * 2. End of this chunk must not be greater than mh->mh_Upper
  * 3. mc_Next (if present) must point in between end of this chunk and mh->mh_Upper - MEMCHUNK_TOTAL.
- *    There must be at least MEMHCUNK_TOTAL allocated bytes between free chunks.
+ *    There must be at least AROS_WORSTALIGN allocated bytes between free chunks.
+ *
+ *    AROS_WORSTALIGN and not MEMCHUNK_TOTAL: the bytes between two free
+ *    chunks are allocated, so they never have to hold a MemChunk -- the
+ *    smallest gap that can exist is the smallest allocation the target can
+ *    make, which is its worst-case alignment. On m68k that is 4, and
+ *    demanding 8 called a legitimate 4-byte gap corruption. The upper bound
+ *    keeps MEMCHUNK_TOTAL, because the last free chunk does have to hold one.
+ *    ISSUE-0052.
  *
  * This function is inlined for speed improvements.
  */
@@ -489,9 +515,12 @@ static inline BOOL validateChunk(struct MemChunk *p2, struct MemChunk *p1, struc
                  UBYTE op, APTR addr, IPTR size,
                  struct TraceLocation *tp, struct ExecBase *SysBase)
 {
-    if (((IPTR)p2->mc_Next & (MEMCHUNK_TOTAL-1)) || (p2->mc_Bytes == 0) || (p2->mc_Bytes & (MEMCHUNK_TOTAL-1))    ||    /* 1 */
+    /* Same split as validateHeader: mc_Next is an address and answers to
+     * AROS_WORSTALIGN; mc_Bytes is a size and still has to be a whole number
+     * of chunks, so a split always leaves room for a MemChunk. ISSUE-0052. */
+    if (((IPTR)p2->mc_Next & (AROS_WORSTALIGN-1)) || (p2->mc_Bytes == 0) || (p2->mc_Bytes & (MEMCHUNK_TOTAL-1))    ||    /* 1 */
     ((APTR)p2 + p2->mc_Bytes > mh->mh_Upper)                                ||    /* 2 */
-    (p2->mc_Next && (((APTR)p2->mc_Next < (APTR)p2 + p2->mc_Bytes + MEMCHUNK_TOTAL) ||                /* 3 */
+    (p2->mc_Next && (((APTR)p2->mc_Next < (APTR)p2 + p2->mc_Bytes + AROS_WORSTALIGN) ||                /* 3 */
                  ((APTR)p2->mc_Next > mh->mh_Upper - MEMCHUNK_TOTAL))))
     {
         if (tp)

@@ -168,8 +168,40 @@ APTR nommu_AllocAbs(APTR location, IPTR byteSize, struct ExecBase *SysBase)
             /*
              * Memory list consistency checks.
              * 1. Check alignment restrictions
+             *
+             * Address and size are checked against different things, because
+             * MEMCHUNK_TOTAL answers two different questions at once and only
+             * one of them is about alignment. It is
+             *
+             *     max(AROS_WORSTALIGN, sizeof(struct MemChunk))
+             *
+             * so on m68k it is 8: AROS_WORSTALIGN is 4 and a MemChunk is two
+             * longwords. The 8 is the space a free chunk needs to hold its own
+             * MemChunk -- it is not the alignment this target promises, which
+             * is 4, and testing the address against it rejects addresses the
+             * ABI says are fine.
+             *
+             * That is not hypothetical: a program building its own MemHeader
+             * and aligning its pool to AROS_WORSTALIGN -- ordinary Amiga
+             * practice, and correct by this target's own documented rules --
+             * was refused here on the first Allocate(). On AmigaOS the same
+             * MemHeader works, because Exec there does the arithmetic and does
+             * not audit the caller's alignment. Bellatrix is trying to be
+             * compatible with the Amiga, so the answer cannot be "recompile
+             * the program". See ISSUE-0052.
+             *
+             * The size still has to be a multiple of MEMCHUNK_TOTAL: that is
+             * what guarantees a split always leaves enough room behind for a
+             * MemChunk, and it is a real invariant rather than an ABI
+             * assumption.
+             *
+             * Corruption detection is not weakened in any way that matters. An
+             * odd address, a misaligned one, or a size that is not a whole
+             * number of chunks is still caught; what is no longer caught is a
+             * caller obeying the target's own alignment rule.
              */
-            if (((IPTR)p2|(IPTR)p2->mc_Bytes) & (MEMCHUNK_TOTAL-1))
+            if (((IPTR)p2 & (AROS_WORSTALIGN - 1)) ||
+                (p2->mc_Bytes & (MEMCHUNK_TOTAL - 1)))
             {
                 if (SysBase && SysBase->DebugAROSBase)
                 {
