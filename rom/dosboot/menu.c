@@ -895,9 +895,17 @@ static BOOL buttonsPressed(LIBBASETYPEPTR LIBBASE)
     {
             volatile UBYTE *cia = (UBYTE*)0xbfe001;
             volatile UWORD *potinp = (UWORD*)0xdff016;
+            UBYTE ciaa_pra = cia[0];
+            UWORD potinp_value = potinp[0];
+            BOOL left = (ciaa_pra & 0x40) == 0;
+            BOOL right = (potinp_value & 0x0400) == 0;
+
+            bug("[DOSBoot:bootmenu] classic buttons: CIAA.PRA=%02x "
+                "POTINP=%04x left=%u right=%u\n",
+                ciaa_pra, potinp_value, left, right);
 
             /* check left + right mouse button state */
-            if ((cia[0] & 0x40) == 0 && (potinp[0] & 0x0400) == 0)
+            if (left && right)
                 return TRUE;
     }
 #endif
