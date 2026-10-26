@@ -197,6 +197,10 @@ int dosboot_Init(LIBBASETYPEPTR LIBBASE)
                     LIBBASE->db_BootFlags |= BF_EMERGENCY_CONSOLE;
                     D(bug("[DOSBoot] %s: Emergency console selected\n", __func__));
                 }
+                else if (0 == stricmp(node->ln_Name, "nobootrequesters"))
+                {
+                    LIBBASE->db_BootFlags |= BF_NO_BOOT_REQUESTERS;
+                }
             }
             IntExpBase(ExpansionBase)->BootFlags = LIBBASE->db_BootFlags;
         }
