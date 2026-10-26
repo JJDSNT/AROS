@@ -271,7 +271,37 @@ Exec_CleanupETask(struct Task *task, struct ExecBase *SysBase)
     /* If we have an ETask parent, tell it we have exited. */
     if(et->et_Parent != NULL)
     {
+        /*
+         * et_Parent is a raw Task pointer with no lifetime guarantee: the
+         * task it names may have been freed while this child was running.
+         * Everything below writes through the ETask it resolves to -- the
+         * child gets linked into parent->et_Children and, when notified, into
+         * parent->et_TaskMsgPort -- so following a dead one corrupts the heap
+         * rather than crashing here.  Report it and orphan instead.
+         * Diagnostic for ISSUE-0037; see also liveParent() in rom/dos.
+         */
+        if (!Exec_CheckTask(et->et_Parent, SysBase))
+        {
+            bug("[EXEC:ETask] Cleanup: %s names a parent %p that is not a live task\n",
+                task->tc_Node.ln_Name ? task->tc_Node.ln_Name : "<unnamed>",
+                et->et_Parent);
+            et->et_Parent = NULL;
+        }
+    }
+
+    if(et->et_Parent != NULL)
+    {
         parent = GetETask(et->et_Parent);
+
+        /*
+         * A live task with no ETask still leaves the children below with a
+         * non-NULL et_Parent and on no list at all, which is how a dangling
+         * parent pointer is manufactured for the next generation.
+         */
+        if (parent == NULL)
+            bug("[EXEC:ETask] Cleanup: live parent %p of %s carries no ETask\n",
+                et->et_Parent,
+                task->tc_Node.ln_Name ? task->tc_Node.ln_Name : "<unnamed>");
 
 #if defined(__AROSEXEC_SMP__)
         EXEC_SPINLOCK_LOCK(&IntETask(et)->iet_TaskLock, NULL, SPINLOCK_MODE_WRITE);
