@@ -5,6 +5,9 @@
 
 #define DEBUG 0
 #include <aros/debug.h>
+#ifdef __EMU68__
+#include <aros/bootui.h>
+#endif
 
 #include <proto/exec.h>
 #include <proto/graphics.h>
@@ -361,6 +364,35 @@ void display_Register(OOP_Object *display, struct gfxdriver_data *cfg, BOOL forc
             D(bug("[graphics.library/display] %s: Inserting driver 0x%p, ID 0x%08lX\n", __func__, mdd, mdd->display_idbase));
             display_Queue(mdd, (struct gfxdisplay_data *)CDD(GfxBase), GfxBase);
             display_Enable(mdd, GfxBase);
+
+            /*
+             * A driver that is not a boot driver has just taken the display.
+             *
+             * Anything that was drawing into the surface a boot driver was
+             * serving has to stop now, before this one programs a mode: the
+             * framebuffer can change address, pitch and depth without asking,
+             * and drawing into the old geometry afterwards does not leave
+             * stale pixels, it corrupts the new owner's screen.
+             *
+             * Said here rather than at the handover, because the handover
+             * only finds boot displays that reached this chain -- a boot
+             * driver still sitting on the boot queue is invisible to it, and
+             * on this machine that is exactly where it is. Registration is
+             * the earliest point that is certainly above every driver and
+             * certainly before the mode changes.
+             *
+             * Stated, not acted upon; the observer is optional.
+             */
+#ifdef __EMU68__
+            if (!(mdd->display_flags & DF_BootMode))
+            {
+                struct BootUIResource *bootui =
+                    (struct BootUIResource *)OpenResource(BOOTUI_RESOURCE_NAME);
+
+                if (bootui && bootui->set_stage)
+                    bootui->set_stage(BOOTUI_STAGE_HANDOVER);
+            }
+#endif
         }
     }
 }
@@ -464,6 +496,31 @@ ULONG display_PrepareViewPorts(struct monitor_displaydata *mdd, struct HIDD_View
  * in it will screw up the display, likely with no chance to recover.
  * Because of this we always return zero here.
  */
+/*
+ * Report that AROS has put something on the display.
+ *
+ * This is the one place above every driver where a bitmap becomes the
+ * frontmost one, so it is where a boot presentation can learn that the system
+ * now has real output of its own -- an error requester as much as a desktop.
+ * Doing it here rather than in the generic Display class's Show() is not a
+ * preference: a driver may override Show() without calling
+ * OOP_DoSuperMethod(), and one that does would never be seen.
+ *
+ * The observer is optional and looked up by name; with nothing listening this
+ * costs one OpenResource() per view load. graphics.library states a fact and
+ * does not act on it, which keeps the dependency pointing the right way.
+ */
+static void display_ReportPresentation(struct GfxBase *GfxBase)
+{
+#ifdef __EMU68__
+    struct BootUIResource *bootui =
+        (struct BootUIResource *)OpenResource(BOOTUI_RESOURCE_NAME);
+
+    if (bootui && bootui->set_stage)
+        bootui->set_stage(BOOTUI_STAGE_PRESENTED);
+#endif
+}
+
 ULONG display_LoadViewPorts(struct monitor_displaydata *mdd, struct HIDD_ViewPortData *vpd, struct View *v, struct GfxBase *GfxBase)
 {
     struct BitMap *bitmap = vpd ? vpd->vpe->ViewPort->RasInfo->BitMap : NULL;
@@ -478,6 +535,8 @@ ULONG display_LoadViewPorts(struct monitor_displaydata *mdd, struct HIDD_ViewPor
     {
         DEBUG_LOADVIEW(bug("[graphics.library/display] %s: ShowViewPorts() worked\n", __func__));
         mdd->frontbm = bitmap;
+        if (vpd)
+            display_ReportPresentation(GfxBase);
         return 0;
     }
 
@@ -510,6 +569,8 @@ ULONG display_LoadViewPorts(struct monitor_displaydata *mdd, struct HIDD_ViewPor
      	 * bitmap twice.
      	 */
     	mdd->frontbm = bitmap;
+
+        display_ReportPresentation(GfxBase);
 
 	/*
 	 * Install the framebuffer into new bitmap. Only if composition is inactive.
