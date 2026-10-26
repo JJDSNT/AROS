@@ -47,6 +47,7 @@ __Dispatch_this:
         move.l  ThisTask(%a6),%a3
 
 2:
+#ifndef __EMU68__
         tst.b   IDNestCnt(%a6)
         bmi.s   3f
         move.w  #0x4000,0xdff09a
@@ -54,6 +55,7 @@ __Dispatch_this:
 3:
         move.w  #0xc000,0xdff09a
 4:
+#endif
         /*
          * Enter the task through ex_LaunchPoint, as Kickstart's Dispatch()
          * does: A3 is the task, A5 its saved frame and A6 SysBase. Programs

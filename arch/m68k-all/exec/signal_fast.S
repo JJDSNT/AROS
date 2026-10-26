@@ -27,7 +27,9 @@ AROS_SLIB_ENTRY(Signal,Exec,54):
         and.l   tc_SigWait(%a1),%d1
 
         /* Protect signal fields and the scheduler lists. */
+#ifndef __EMU68__
         move.w  #0x4000,0xdff09a
+#endif
         addq.b  #1,IDNestCnt(%a6)
         cmp.l   tc_SigRecvd(%a1),%a0
         bne     .slow
@@ -80,7 +82,9 @@ AROS_SLIB_ENTRY(Signal,Exec,54):
         /* SFF_AttnSwitch is bit 15 of SysFlags: bit 7 of its first byte */
         bset.b  #7,SysFlags(%a6)
         bne.s   .done
+#ifndef __EMU68__
         move.w  #0x8004,0xdff09c
+#endif
         bra.s   .done
 
 .signal_only:
@@ -88,17 +92,21 @@ AROS_SLIB_ENTRY(Signal,Exec,54):
 
 .done:
         subq.b  #1,IDNestCnt(%a6)
+#ifndef __EMU68__
         bpl.s   .return
         move.w  #0xc000,0xdff09a
+#endif
 .return:
         rts
 
 .slow:
         /* Undo our Disable() nesting before entering the original C path. */
         subq.b  #1,IDNestCnt(%a6)
+#ifndef __EMU68__
         bpl.s   1f
         move.w  #0xc000,0xdff09a
 1:
+#endif
 .slow_unlocked:
         move.l  %a6,%sp@-
         move.l  %d0,%sp@-
