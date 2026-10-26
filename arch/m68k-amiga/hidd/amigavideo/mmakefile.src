@@ -16,7 +16,18 @@ USER_CPPFLAGS += \
                -D__GRAPHICS_NOLIBBASE__ \
                -D__UTILITY_NOLIBBASE__ \
                -D__GRAPHICS_NOHIDDBASE__
-#USER_CPPFLAGS += -DDEBUG=1
+# Turned ON, deliberately and temporarily.
+#
+# This driver carries 165 D(bug()) calls -- its author traced every step of
+# mode setting, the compositor and the bitmap class -- and on this port it
+# hangs during its own initialisation with OpenLibrary("amigavideo.hidd")
+# handing the AmigaVideo task a NULL. Sampling the m68k PC from outside got as
+# far as naming two functions and no further, and inventing another probe
+# would be building what is already here.
+#
+# Turn it off again once ISSUE-0081 is closed: it is a great deal of output on
+# a serial line that the rest of the boot has to share.
+USER_CPPFLAGS += -DDEBUG=1
 
 OPTIMIZATION_CFLAGS := $(ROM_OPTIMIZATION_CFLAGS)
 
