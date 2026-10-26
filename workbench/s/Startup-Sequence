@@ -43,7 +43,7 @@ EndIf
 
 If EXISTS "SYS:Classes/USB"
     Assign "USBCLASSES:" "SYS:Classes/USB"
-    Run <NIL: >NIL: QUIET AddUSBClasses
+    AddUSBClasses >NIL: QUIET
 EndIf
 
 If EXISTS "SYS:Classes/Bluetooth"
