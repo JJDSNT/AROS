@@ -77,6 +77,16 @@ struct IntETask
     /* Last CPU-usage sample, for arches that sweep iet_CpuUsage. */
     UQUAD               iet_LastBusy;           /* iet_private2 at the last sample         */
     UQUAD               iet_LastUsageStamp;     /* when that sample was taken              */
+    /*
+     * Guest work done, for a target that runs the CPU under a translator and
+     * can count its instructions. iet_CpuUsage is a share of wall clock; this
+     * is a share of instructions actually executed, which is not the same
+     * number whenever some code translates or runs more cheaply than other
+     * code. Left at zero by every target that cannot count them.
+     */
+    UQUAD               iet_CpuInsn;            /* instructions this task has executed     */
+    UQUAD               iet_LastInsn;           /* iet_CpuInsn at the last sample          */
+    ULONG               iet_InsnUsage;          /* share of instructions, 0..0xffffffff    */
     ULONG               iet_QuantumLeft;        /* scheduler ticks left of this task's slice */
 #endif
 #ifdef DEBUG_ETASK
