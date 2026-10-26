@@ -68,9 +68,24 @@ struct eloop_data {
 
 	struct MsgPort *timer_port;
 	struct timerequest *timer_request;
+
+	/*
+	 * The task running eloop_run(), and a signal for waking it.
+	 *
+	 * Timeouts are registered from other tasks: the MUI GUI runs in its own
+	 * process ("WirelessManager GUI"), and its Scan button calls
+	 * wpa_supplicant_req_scan() there. Without a way to wake this task, that
+	 * registration is invisible until something else happens to wake it --
+	 * and with no networks configured and no read sockets, nothing ever
+	 * does, because sig_mask below is then zero and Wait(0) never returns.
+	 */
+	struct Task *task;
+	BYTE wake_sig;
 };
 
 static struct eloop_data eloop;
+
+static void eloop_wake(void);
 
 
 int eloop_init(void)
@@ -78,6 +93,12 @@ int eloop_init(void)
 	int err = 0;
 
 	memset(&eloop, 0, sizeof(eloop));
+
+	eloop.task = FindTask(NULL);
+	eloop.wake_sig = AllocSignal(-1);       /* memset made this 0, a valid
+	                                         * signal number - set it for
+	                                         * real, or to -1 if there is
+	                                         * none to spare */
 
 	/* Open timer device */
 	if (err == 0) {
@@ -183,27 +204,34 @@ int eloop_register_timeout(unsigned int secs, unsigned int usecs,
 	timeout->handler = handler;
 	timeout->next = NULL;
 
+	/* The splice runs under Forbid() because this is called from the GUI
+	 * process as well as from eloop_run()'s own task. */
+	Forbid();
+
 	if (eloop.timeout == NULL) {
 		eloop.timeout = timeout;
-		return 0;
-	}
-
-	prev = NULL;
-	tmp = eloop.timeout;
-	while (tmp != NULL) {
-		if (os_time_before(&timeout->time, &tmp->time))
-			break;
-		prev = tmp;
-		tmp = tmp->next;
-	}
-
-	if (prev == NULL) {
-		timeout->next = eloop.timeout;
-		eloop.timeout = timeout;
 	} else {
-		timeout->next = prev->next;
-		prev->next = timeout;
+		prev = NULL;
+		tmp = eloop.timeout;
+		while (tmp != NULL) {
+			if (os_time_before(&timeout->time, &tmp->time))
+				break;
+			prev = tmp;
+			tmp = tmp->next;
+		}
+
+		if (prev == NULL) {
+			timeout->next = eloop.timeout;
+			eloop.timeout = timeout;
+		} else {
+			timeout->next = prev->next;
+			prev->next = timeout;
+		}
 	}
+
+	Permit();
+
+	eloop_wake();
 
 	return 0;
 }
@@ -340,15 +368,43 @@ int eloop_register_signal_reconfig(eloop_signal_handler handler,
 }
 
 
+/*
+ * Wake eloop_run() from another task. A no-op when called by the eloop task
+ * itself (it is about to re-evaluate anyway) or when no signal was available.
+ */
+static void eloop_wake(void)
+{
+	if (eloop.task != NULL && eloop.wake_sig >= 0
+		&& eloop.task != FindTask(NULL))
+		Signal(eloop.task, 1UL << eloop.wake_sig);
+}
+
+
 void eloop_run(void)
 {
 	int i;
-	struct os_time tv, now;
+	struct os_time tv, now, armed;
 	u32 sig_mask, sigs;
 	struct timerequest *cur_timer_req = NULL;
 
+	armed.sec = armed.usec = 0;
+
 	while (!eloop.terminate) {
 		sig_mask = 0;
+
+		/*
+		 * A timeout registered from another task may be nearer than the
+		 * one already in flight - the Scan button asks for one at zero
+		 * seconds. Drop the outstanding request and re-arm, otherwise
+		 * the scan waits for whatever was armed first.
+		 */
+		if (cur_timer_req != NULL && eloop.timeout != NULL
+			&& os_time_before(&eloop.timeout->time, &armed)) {
+			AbortIO((APTR) cur_timer_req);
+			WaitIO((APTR) cur_timer_req);
+			SetSignal(0, 1UL << eloop.timer_port->mp_SigBit);
+			cur_timer_req = NULL;
+		}
 
 		if (eloop.timeout && cur_timer_req == NULL) {
 			/* Send a timer request for the next timeout
@@ -364,12 +420,19 @@ void eloop_run(void)
 				tv.sec;
 			eloop.timer_request->tr_time.tv_micro =
 				tv.usec;
+			armed = eloop.timeout->time;
 			SendIO((APTR) eloop.timer_request);
 			cur_timer_req = eloop.timer_request;
 		}
 		if (eloop.timeout) {
 			sig_mask |= 1 << eloop.timer_port->mp_SigBit;
 		}
+
+		/* Always waitable, so a timeout registered by another task
+		 * reaches this loop - and so Wait() is never handed a mask of
+		 * zero, which blocks for ever. */
+		if (eloop.wake_sig >= 0)
+			sig_mask |= 1UL << eloop.wake_sig;
 
 
 		/* Add registered signals to signal mask */
@@ -411,6 +474,11 @@ void eloop_terminate(void)
 void eloop_destroy(void)
 {
 	struct eloop_timeout *timeout, *prev;
+
+	if (eloop.wake_sig >= 0) {
+		FreeSignal(eloop.wake_sig);
+		eloop.wake_sig = -1;
+	}
 
 	timeout = eloop.timeout;
 	while (timeout != NULL) {
