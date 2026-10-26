@@ -5,6 +5,26 @@
 #define DEBUG 0
 #include <aros/debug.h>
 
+#ifdef __EMU68__
+/*
+ * Telling the boot splash that the desktop has something on it.
+ *
+ * m68k-emu68 keeps its splash on the framebuffer past the point where the
+ * display driver would normally take it, so that the boot does not end on
+ * several seconds of empty Workbench. Deciding when to let go needs to know
+ * when the icons exist, and nothing else in the system is in a position to
+ * say: the Startup-Sequence blocks on WANDERER:Wanderer, and IconList has no
+ * attribute or notification meaning "the read finished".
+ *
+ * This is the place that does know. Sent once, from the volume list that fills
+ * the backdrop window -- the icons a Bellatrix desktop opens with are volumes.
+ * It is a hint and not a command: the splash still waits for the drawing to
+ * settle after this, and gives up on a deadline if it never arrives, so a
+ * Wanderer that never sends it costs a slower hand-off and nothing else.
+ */
+#include <aros/bootui.h>
+#endif
+
 #include <proto/exec.h>
 #include <proto/graphics.h>
 #include <proto/utility.h>
@@ -833,6 +853,55 @@ IPTR IconVolumeList__MUIM_IconList_Update(struct IClass * CLASS,
     /* default display/sorting flags */
 
     DoSuperMethodA(CLASS, obj, (Msg) message);
+
+#ifdef __EMU68__
+    {
+        /* Once. Update runs again whenever a volume appears or goes away, and
+         * the splash is long gone by then. */
+        static BOOL bootui_told = FALSE;
+
+        if (!bootui_told)
+        {
+            struct BootUIResource *bootui =
+                (struct BootUIResource *)OpenResource(BOOTUI_RESOURCE_NAME);
+
+            bootui_told = TRUE;
+            if (bootui && bootui->set_stage)
+            {
+                struct Screen *scr = (struct Screen *)_screen(obj);
+
+                bootui->set_stage(BOOTUI_STAGE_ICONS);
+
+                /*
+                 * And ask for the screen title bar back.
+                 *
+                 * The release copies the screen bitmap as it stands and the
+                 * bar is not in it: it arrives as a lone "W" on black, and a
+                 * second copy half a second later shows the same thing, so it
+                 * is not a race against the copy -- the bar was simply never
+                 * drawn while the splash held the display.
+                 *
+                 * Nothing generic redraws it. RenderScreenBar() is internal to
+                 * intuition and reached from ActivateWindow() and the input
+                 * handler, which is why MakeScreen()/RethinkDisplay() left it
+                 * untouched. ShowTitle() is the public way in.
+                 *
+                 * Note for anyone testing this headlessly: ShowTitle() queues
+                 * through DoASyncAction(), and the queue is drained by the
+                 * input handler. A boot with no input at all can leave the
+                 * request pending, so a screenshot from a headless run is not
+                 * evidence that this does nothing -- it was read that way once
+                 * already.
+                 */
+                if (scr)
+                {
+                    ShowTitle(scr, FALSE);
+                    ShowTitle(scr, TRUE);
+                }
+            }
+        }
+    }
+#endif
 
     return 1;
 }
