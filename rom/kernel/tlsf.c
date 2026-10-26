@@ -47,6 +47,26 @@
 #define ROUNDUP(x)      (((x) + SIZE_ALIGN - 1) & ~(SIZE_ALIGN - 1))
 #define ROUNDDOWN(x)    ((x) & ~(SIZE_ALIGN - 1))
 
+/*
+ * The smallest payload a block may have.
+ *
+ * A free block keeps its two free-list pointers *in its payload*:
+ * INSERT_FREE_BLOCK writes a free_node_t over the memory the caller was using.
+ * So a payload smaller than a free node cannot be freed without writing past
+ * the block -- through the following block's hdr_t.prev, which is the first
+ * word after it.
+ *
+ * Nothing else guarantees this. ROUNDUP() rounds to SIZE_ALIGN, which is
+ * AROS_WORSTALIGN: 8 on the 64-bit targets and on aarch64, and 4 on m68k
+ * (arch/m68k-all/include/aros/cpu.h). On that one target, and only there,
+ * AllocMem(1) otherwise yields a four-byte block that corrupts its neighbour
+ * the moment it is freed.
+ *
+ * Two places have to respect it: the size a request is served at, and the
+ * remainder a split leaves behind. Both are below.
+ */
+#define MIN_PAYLOAD     ROUNDUP(sizeof(free_node_t))
+
 /* Fields used in the block header length field to identify busy/free blocks */
 #define THIS_FREE_MASK (IPTR)1
 #define THIS_FREE   (IPTR)1
@@ -515,6 +535,10 @@ void * tlsf_malloc(struct MemHeaderExt *mhe, IPTR size, ULONG *flags)
 
     if (unlikely(!size)) return NULL;
 
+    /* Every block must be able to hold its own free node -- see MIN_PAYLOAD. */
+    if (unlikely(size < MIN_PAYLOAD))
+        size = MIN_PAYLOAD;
+
     D(nbug("[Kernel:TLSF] %s(%p, %ld)\n", __PRETTY_FUNCTION__, tlsf, size));
 
     if (((ULONG)(IPTR)mhe->mhe_MemHeader.mh_First) & MEMF_SEM_PROTECTED)
@@ -579,7 +603,7 @@ void * tlsf_malloc(struct MemHeaderExt *mhe, IPTR size, ULONG *flags)
     REMOVE_HEADER(mhe, tlsf, b, fl, sl);
 
     /* Is this block larger then requested? Try to split it then */
-    if (likely(GET_SIZE(b) > (size + ROUNDUP(sizeof(hdr_t)))))
+    if (likely(GET_SIZE(b) >= (size + ROUNDUP(sizeof(hdr_t)) + MIN_PAYLOAD)))
     {
         /* New split block */
         bhdr_t *sb = GET_NEXT_BHDR(b, size);
