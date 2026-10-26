@@ -54,10 +54,18 @@ SHARED_LIB_SOURCES = \
 ifneq ($(filter raspi emu68,$(AROS_TARGET_ARCH)),)
 SHARED_LIB_SOURCES += aros_drm_shim
 # Bridge ABI header (shared with the hidd), needed by aros_drm_shim.c.
+ifeq ($(AROS_TARGET_ARCH),emu68)
+USER_INCLUDES += -I$(SRCDIR)/arch/m68k-emu68/hidd/vc4gallium
+# hardware/bcm2708.h: this port keeps its own copy of the SoC header, and the
+# arm-native one below is written against ARM_PERIIOBASE, which does not
+# exist here. Both define the peripheral bases the render-scale gate reads.
+USER_INCLUDES += -I$(SRCDIR)/arch/m68k-emu68/include
+else
 USER_INCLUDES += -I$(SRCDIR)/arch/arm-native/soc/broadcom/2708/hidd/vc4gallium
 # hardware/bcm2708.h: the SoC gate on the render-scale feature (HVS5 has
 # no scaled plane, so the Pi 4 must not divide the drawable).
 USER_INCLUDES += -I$(SRCDIR)/arch/arm-native/soc/broadcom/2708/include
+endif
 # The GalliumCoreAPI table linklib exists (galliumcoreapi in
 # MESA3DGL_GALLIUMCORE) — let the sources take a real reference to it.
 USER_CPPFLAGS += -DMESA3DGL_HAVE_COREAPI
