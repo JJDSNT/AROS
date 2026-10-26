@@ -168,6 +168,14 @@
                     *(ULONG *)(Tag->ti_Data) = 0;
             }
             break;
+        case(TaskTag_InsnUsage):
+            {
+                if (task_et)
+                    *(ULONG *)(Tag->ti_Data) = task_et->iet_InsnUsage;
+                else
+                    *(ULONG *)(Tag->ti_Data) = 0;
+            }
+            break;
         case(TaskTag_StartTime):
             {
                 struct timeval *storeval = (struct timeval *)Tag->ti_Data;

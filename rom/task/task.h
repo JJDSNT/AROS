@@ -24,6 +24,7 @@
 #define TaskTag_CPUTime                 (TAG_USER + 0x00000003) // Amount of CPU time spent running
 #define TaskTag_StartTime               (TAG_USER + 0x00000004) // Time the task was started
 #define TaskTag_CPUUsage                (TAG_USER + 0x00000005) // CPU Usage of this task
+#define TaskTag_InsnUsage               (TAG_USER + 0x00000006) // Share of guest instructions, where the CPU is translated
 #define TaskTag_REG_PC                  (TAG_USER + 0x00000020)
 #define TaskTag_REG_SP                  (TAG_USER + 0x00000021)
 #define TaskTag_REG_GeneralCount        (TAG_USER + 0x00000030)
