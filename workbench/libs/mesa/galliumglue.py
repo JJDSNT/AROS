@@ -110,7 +110,7 @@ def main():
                     help="data symbols resolved by extracting the defining "
                          "provider member into the consumer module")
     ap.add_argument("--mesa-version", required=True)
-    ap.add_argument("--arch", default="arm", choices=("arm", "aarch64"),
+    ap.add_argument("--arch", default="arm", choices=("arm", "aarch64", "m68k"),
                     help="target CPU: picks the trampoline template")
     ap.add_argument("--abi-flags", default="",
                     help="ABI-relevant compile flags; part of the hash so "
@@ -312,6 +312,20 @@ def main():
             s_.append("    ldr ip, 0f")            # ip = &__gca_local
             s_.append("    ldr pc, [ip, #%d]" % (i * 4))
             s_.append("0:  .word __gca_local\n")
+    elif args.arch == "m68k":
+        s_.append("    .text\n")
+        for i, s in enumerate(funcs):
+            s_.append("    .balign 2")
+            s_.append("    .globl __gca_%s" % s)
+            s_.append("    .type __gca_%s, %%function" % s)
+            s_.append("__gca_%s:" % s)
+            # a0 and a1 are call-clobbered on m68k and no argument arrives
+            # in a register -- the SysV m68k ABI passes everything on the
+            # stack -- so loading through a0 is as transparent here as ip is
+            # on ARM. Absolute addressing, no GOT: the table is in the same
+            # module.
+            s_.append("    move.l __gca_local+%d,%%a0" % (i * 4))
+            s_.append("    jmp (%a0)\n")
     else:   # aarch64
         s_.append("    .text\n")
         for i, s in enumerate(funcs):
