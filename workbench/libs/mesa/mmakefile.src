@@ -14,7 +14,8 @@ include $(SRCDIR)/$(CURDIR)/mesa.cfg
 #MM- ports-includes : mesa3d-includes-copy
 #MM mesa3d-includes-copy : mesa3d-fetch
 
-%fetch mmake=mesa3d-fetch archive=$(ARCHBASE) destination=$(PORTSDIR)/mesa location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="tar.xz tar.gz" patches_specs=$(PATCHSPEC)
+%fetch mmake=mesa3d-fetch archive=$(ARCHBASE) destination=$(PORTSDIR)/mesa location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="tar.xz tar.gz" patches_specs=$(PATCHSPEC) \
+    patches_origins="$(SRCDIR)/$(CURDIR) $(SRCDIR)/$(CURDIR)/bellatrix"
 
 %create_patch mmake=mesa3d-create-patch \
     archive=$(ARCHBASE) suffixes="tar.xz tar.gz" \
