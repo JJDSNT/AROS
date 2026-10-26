@@ -6,6 +6,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <aros/debug.h>
+
 
 /*****************************************************************************
 
@@ -47,6 +49,7 @@
 
 ******************************************************************************/
 {
+    bug("Assertion (%s) failed in %s:%u\n", expr, file, line);
     fprintf (stderr, "Assertion (%s) failed in %s:%u\n", expr, file, line);
     exit (10);
 } /* assert */
