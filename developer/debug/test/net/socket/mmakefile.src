@@ -17,7 +17,8 @@ CUNITSOCKETTESTFILES := \
     cunit-net-udp \
     cunit-net-inet6 \
     cunit-net-mld6 \
-    cunit-net-mcast6
+    cunit-net-mcast6 \
+    cunit-net-rio6
 
 #MM test-socket : includes linklibs
 
