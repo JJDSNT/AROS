@@ -48,7 +48,9 @@ FUNCS := \
     camdtime \
     startclusterwatcha \
     endclusterwatch \
-    getclusterwatchevent
+    getclusterwatchevent \
+    addmididevice \
+    removemididevice
 
 #MM workbench-libs-camd-includes : \
 #MM     kernel-exec-includes \
