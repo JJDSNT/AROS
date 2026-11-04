@@ -179,6 +179,7 @@ struct Drivers{
 	struct Drivers *next;
 	ULONG numports;
 	BPTR seglist;
+	BOOL inMemory;
 	struct MidiDeviceData *mididevicedata;
 	struct DriverData **driverdatas;
 };
@@ -413,6 +414,11 @@ extern WORD MidiMsgType_status_data1(UBYTE status,UBYTE data1);
 BOOL OpenDriver(struct DriverData *driverdata,ULONG *ErrorCode,struct CamdBase *CamdBase);
 void CloseDriver(struct DriverData *driverdata,struct CamdBase *CamdBase);
 
+BOOL AllocDriverData(
+	struct Drivers *driver,
+	struct MidiDeviceData *mididevicedata,
+	struct CamdBase *CamdBase
+);
 void FreeDriverData(struct Drivers *driver,
 	struct CamdBase *CamdBase
 );
@@ -420,6 +426,14 @@ BOOL AttachDriverData(struct Drivers *driver,
 	struct CamdBase *CamdBase
 );
 void DetachDriverData(struct Drivers *driver,
+	struct CamdBase *CamdBase
+);
+struct Drivers *FindDriverForMidiDeviceData(
+	struct MidiDeviceData *mididevicedata,
+	struct CamdBase *CamdBase
+);
+BOOL MidiDeviceNameIsLoaded(
+	CONST_STRPTR name,
 	struct CamdBase *CamdBase
 );
 void SignalClusterNotify(struct CamdBase *CamdBase,ULONG event,struct MidiCluster *cluster);
