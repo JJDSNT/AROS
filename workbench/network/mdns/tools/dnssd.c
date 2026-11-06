@@ -46,9 +46,10 @@
 #include <proto/bonami.h>
 
 #include "ba_common.h"
+#include "ba_format.h"
 
 static const char version_tag[] __attribute__((used)) =
-    "\0$VER: dnssd 41.2 (25.10.2026)";
+    "\0$VER: dnssd 41.3 (5.11.2026)";
 
 #define DS_DNS_A       1
 #define DS_DNS_PTR     12
@@ -268,85 +269,27 @@ DSPrintRecord(const struct MDNSRecordEvent *record)
     BAPrintf("\n");
 }
 
-/* Ask for the SRV whose browse snapshot refers to. The browse operation has
- * already resolved it, but its compatible event intentionally has no target
- * field. A bounded record query obtains that name without changing the event
- * ABI. */
-static BOOL
-DSZoneSRV(const struct MDNSDiscoveryEvent *discovery, char *target,
-    LONG targetmax, UWORD *priority, UWORD *weight, UWORD *port)
-{
-    MDNSQueryRef ref = NULL;
-    struct TagItem tags[] = {
-        { MDNS_EventMode, MDNS_EVENT_QUEUE },
-        { MDNS_QueryRef, (IPTR)&ref },
-        { TAG_END, 0 }
-    };
-    struct BAWatch watch;
-    struct MDNSRecordEvent record;
-    char owner[256];
-    LONG rc;
-    LONG why = BA_WAIT_EVENTS;
-    BOOL found = FALSE;
-
-    BAStrCopy(owner, discovery->de_Name, (LONG)sizeof(owner));
-    BAStrAppend(owner, ".", (LONG)sizeof(owner));
-    BAStrAppend(owner, discovery->de_Type, (LONG)sizeof(owner));
-    BAStrAppend(owner, ".local", (LONG)sizeof(owner));
-    rc = QueryRecordA(owner, DS_DNS_SRV, tags);
-    if (rc != MDNS_OK) {
-        return FALSE;
-    }
-    rc = BAWatchStart(&watch, ref, 3);
-    if (rc != MDNS_OK) {
-        StopQuery(ref);
-        return FALSE;
-    }
-    while (!found && (why = BAWatchWait(&watch)) == BA_WAIT_EVENTS) {
-        while (ReadMDNSRecordEvent(ref, &record) == MDNS_OK) {
-            LONG end;
-
-            if (record.re_Type != DS_DNS_SRV ||
-                record.re_Interface != discovery->de_Interface ||
-                record.re_DataLength <= 6 ||
-                !DSRecordName(record.re_Data, 6, record.re_DataLength,
-                    target, targetmax, &end) || end != record.re_DataLength) {
-                continue;
-            }
-            *priority = (UWORD)((record.re_Data[0] << 8) | record.re_Data[1]);
-            *weight = (UWORD)((record.re_Data[2] << 8) | record.re_Data[3]);
-            *port = (UWORD)((record.re_Data[4] << 8) | record.re_Data[5]);
-            found = TRUE;
-            break;
-        }
-    }
-    StopQuery(ref);
-    BAWatchEnd(&watch);
-    if (why == BA_WAIT_BREAK) {
-        SetSignal(SIGBREAKF_CTRL_C, SIGBREAKF_CTRL_C);
-    }
-    return found;
-}
-
 /*------------------------------------------------------------------------*/
-/* -B / -Z : browse. Zone output obtains the real SRV target through the
- * generic record queue before it writes an SRV record or names the A owner. */
+/* -B / -Z : browse. The V2 snapshot has the complete SRV and its bounded
+ * per-link A/AAAA set, so zone output needs no second query. */
 
 static void
-DSPrintZone(const struct MDNSDiscoveryEvent *ev)
+DSPrintZone(const struct MDNSDiscoveryEvent2 *ev)
 {
     LONG length = ev->de_TXTLength;
-    UWORD priority, weight, port;
     char target[512];
-    BOOL haveSRV;
+    LONG count, i;
+    BOOL haveTarget;
 
-    haveSRV = DSZoneSRV(ev, target, (LONG)sizeof(target), &priority, &weight,
-        &port);
+    haveTarget = ev->de_TargetLength <= MDNS_DISCOVERY_TARGET_MAX &&
+        BAFormatWireName(ev->de_Target, ev->de_TargetLength, target,
+            (LONG)sizeof(target));
     BAPrintf("%s.local.\tPTR\t%s.%s.local.\n", ev->de_Type, ev->de_Name,
         ev->de_Type);
-    if (haveSRV) {
+    if (haveTarget) {
         BAPrintf("%s.%s.local.\tSRV\t%ld %ld %ld %s\n", ev->de_Name,
-            ev->de_Type, (LONG)priority, (LONG)weight, (LONG)port, target);
+            ev->de_Type, (LONG)ev->de_Priority, (LONG)ev->de_Weight,
+            (LONG)ev->de_Port, target);
     } else {
         BAPrintf("; %s.%s.local.: SRV target unavailable\n", ev->de_Name,
             ev->de_Type);
@@ -359,9 +302,24 @@ DSPrintZone(const struct MDNSDiscoveryEvent *ev)
         BAPrintTXT(ev->de_TXT, length);
         BAPrintf("\n");
     }
-    if (haveSRV && ev->de_Address != 0) {
-        BAPrintf("%s\tA\t%ld.%ld.%ld.%ld\n", target,
-            BA_IP_ARGS(ev->de_Address));
+    count = ev->de_AddressCount;
+    if (count > MDNS_DISCOVERY_ADDRESS_MAX) {
+        count = MDNS_DISCOVERY_ADDRESS_MAX;
+    }
+    for (i = 0; haveTarget && i < count; i++) {
+        const struct MDNSDiscoveryAddress *address = &ev->de_Addresses[i];
+        char text[64];
+
+        /* A zone-file AAAA RDATA has no RFC 4007 zone identifier. */
+        if (!BAFormatAddress(address, 0, text,
+                (LONG)sizeof(text))) {
+            continue;
+        }
+        if (address->da_Family == MDNS_DISCOVERY_ADDR_IPV4) {
+            BAPrintf("%s\tA\t%s\n", target, text);
+        } else if (address->da_Family == MDNS_DISCOVERY_ADDR_IPV6) {
+            BAPrintf("%s\tAAAA\t%s\n", target, text);
+        }
     }
 }
 
@@ -370,12 +328,12 @@ DSBrowse(CONST_STRPTR type, CONST_STRPTR domain, int zone)
 {
     MDNSBrowseRef ref = NULL;
     struct TagItem tags[] = {
-        { MDNS_EventMode, MDNS_EVENT_QUEUE },
+        { MDNS_EventMode, MDNS_EVENT_QUEUE_V2 },
         { MDNS_BrowseRef, (IPTR)&ref },
         { TAG_END, 0 }
     };
     struct BAWatch watch;
-    struct MDNSDiscoveryEvent ev;
+    struct MDNSDiscoveryEvent2 ev;
     LONG rc;
     LONG why;
     int result = 0;
@@ -396,11 +354,11 @@ DSBrowse(CONST_STRPTR type, CONST_STRPTR domain, int zone)
         BAPrintf("; browsing %s (Ctrl-C to stop)\n\n", type);
     } else {
         BAPrintf("Browsing %s (Ctrl-C to stop)...\n\n", type);
-        BAPrintf("%-8s %-28s %-22s %-15s %5s  TXT\n",
+        BAPrintf("%-8s %-28s %-22s %-39s %5s  TXT\n",
             "Event", "Instance", "Type", "Address", "Port");
     }
     while ((why = BAWatchWait(&watch)) == BA_WAIT_EVENTS) {
-        while (ReadMDNSEvent(ref, &ev) == MDNS_OK) {
+        while (ReadMDNSEvent2(ref, &ev) == MDNS_OK) {
             if (ev.de_Name[0] == '\0') {
                 /* type enumeration: a type, not an instance */
                 if (ev.de_Code == MEVENT_ADD || ev.de_Code == MEVENT_REMOVE) {
@@ -411,14 +369,14 @@ DSBrowse(CONST_STRPTR type, CONST_STRPTR domain, int zone)
                 if (zone) {
                     DSPrintZone(&ev);
                 } else {
-                    BAPrintEvent((CONST_STRPTR)"ADD", &ev);
+                    BAPrintEvent2((CONST_STRPTR)"ADD", &ev);
                 }
             } else if (ev.de_Code == MEVENT_REMOVE) {
                 if (zone) {
                     BAPrintf("; remove %s.%s.local.\n", ev.de_Name,
                         ev.de_Type);
                 } else {
-                    BAPrintEvent((CONST_STRPTR)"REMOVE", &ev);
+                    BAPrintEvent2((CONST_STRPTR)"REMOVE", &ev);
                 }
             }
         }
@@ -442,12 +400,12 @@ DSResolve(CONST_STRPTR name, CONST_STRPTR type, CONST_STRPTR domain)
 {
     MDNSResolveRef ref = NULL;
     struct TagItem tags[] = {
-        { MDNS_EventMode, MDNS_EVENT_QUEUE },
+        { MDNS_EventMode, MDNS_EVENT_QUEUE_V2 },
         { MDNS_ResolveRef, (IPTR)&ref },
         { TAG_END, 0 }
     };
     struct BAWatch watch;
-    struct MDNSDiscoveryEvent ev;
+    struct MDNSDiscoveryEvent2 ev;
     LONG rc;
     LONG why = BA_WAIT_EVENTS;
     int result = -1;
@@ -466,9 +424,9 @@ DSResolve(CONST_STRPTR name, CONST_STRPTR type, CONST_STRPTR domain)
     }
     BAPrintf("Resolving \"%s\" %s (Ctrl-C to stop)...\n", name, type);
     while (result < 0 && (why = BAWatchWait(&watch)) == BA_WAIT_EVENTS) {
-        while (result < 0 && ReadMDNSEvent(ref, &ev) == MDNS_OK) {
+        while (result < 0 && ReadMDNSEvent2(ref, &ev) == MDNS_OK) {
             if (ev.de_Code == MEVENT_RESOLVED) {
-                BAPrintEvent((CONST_STRPTR)"RESOLVED", &ev);
+                BAPrintEvent2((CONST_STRPTR)"RESOLVED", &ev);
                 result = 0;
             } else if (ev.de_Code == MEVENT_RESOLVE_FAILED) {
                 BAPrintf("Not resolved.\n");
@@ -756,9 +714,13 @@ main(int argc, char **argv)
         result = DSEnumDomains((CONST_STRPTR)"registration");
     } else if (BAStrEqual(argv[1], "-F")) {
         result = DSEnumDomains((CONST_STRPTR)"browsing");
+    } else if ((BAStrEqual(argv[1], "-B") ||
+                BAStrEqual(argv[1], "-L") ||
+                BAStrEqual(argv[1], "-Z")) && !BAAppHasDiscoveryV2()) {
+        BAPrintf("dnssd %s needs bonami.library 41.8 or newer\n", argv[1]);
+        result = 20;
     } else if ((BAStrEqual(argv[1], "-q") ||
-                BAStrEqual(argv[1], "-G") ||
-                BAStrEqual(argv[1], "-Z")) && !DSHasRecordAPI()) {
+                BAStrEqual(argv[1], "-G")) && !DSHasRecordAPI()) {
         BAPrintf("dnssd %s needs bonami.library 41.3 or newer\n", argv[1]);
         result = 20;
     } else if ((rc = BAAppOpenEngine()) != MDNS_OK) {
