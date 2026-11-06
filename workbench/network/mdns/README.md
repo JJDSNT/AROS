@@ -131,9 +131,13 @@ documented by the implemented functions are acted on in this release.
 
 `dnssd -q name rrtype` prints the queued answers of a generic query until
 Ctrl-C, and `dnssd -G v4 host` performs the bounded IPv4 lookup. `dnssd -Z`
-uses a short SRV record query for each discovered instance, so its zone output
-names the real SRV target and can use that name as the A owner; it never
-invents either value from the instance name.
+uses the V2 discovery snapshot to print the real SRV priority, weight, port
+and target followed by every bounded A/AAAA address; it does not issue a
+second SRV query or invent an address owner from the instance name. `dnssd`
+browse/resolve modes, Nearby and Handshake require revision 41.8 and discover
+IPv4-only, IPv6-only and dual-stack services. They reject an older revision
+before calling the appended V2 vector. Other `dnssd` modes retain their
+existing version requirements.
 
 ### Task lifetime and compatibility
 
