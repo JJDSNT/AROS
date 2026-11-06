@@ -26,18 +26,18 @@ USER_CFLAGS := $(CFLAGS_GNU99)
 
 %build_prog mmake=workbench-network-mdns-tools-dnssd \
     progname=dnssd targetdir=$(AROS_C) \
-    files="dnssd ba_common" objdir="$(GENDIR)/$(CURDIR)/dnssd"
+    files="dnssd ba_common ba_format" objdir="$(GENDIR)/$(CURDIR)/dnssd"
 
 %build_prog mmake=workbench-network-mdns-tools-nearby \
     progname=Nearby targetdir=$(AROS_C) \
-    files="nearby ba_common ba_types" objdir="$(GENDIR)/$(CURDIR)/nearby"
+    files="nearby ba_common ba_format ba_types" objdir="$(GENDIR)/$(CURDIR)/nearby"
 
 %build_prog mmake=workbench-network-mdns-tools-share \
     progname=Share targetdir=$(AROS_C) \
-    files="share ba_common ba_types" objdir="$(GENDIR)/$(CURDIR)/share"
+    files="share ba_common ba_format ba_types" objdir="$(GENDIR)/$(CURDIR)/share"
 
 %build_prog mmake=workbench-network-mdns-tools-handshake \
     progname=Handshake targetdir=$(AROS_C) \
-    files="handshake ba_common ba_types" objdir="$(GENDIR)/$(CURDIR)/handshake"
+    files="handshake ba_common ba_format ba_types" objdir="$(GENDIR)/$(CURDIR)/handshake"
 
 %common

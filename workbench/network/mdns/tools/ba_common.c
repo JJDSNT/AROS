@@ -21,6 +21,7 @@
 #include <proto/bonami.h>
 
 #include "ba_common.h"
+#include "ba_format.h"
 
 struct Library *BonamiBase = NULL;
 
@@ -52,6 +53,14 @@ BAAppOpenEngine(void)
         return MDNSERR_BADPARAM;
     }
     return OpenMDNSEngine();
+}
+
+BOOL
+BAAppHasDiscoveryV2(void)
+{
+    return BonamiBase != NULL &&
+        (BonamiBase->lib_Version > 41 ||
+         (BonamiBase->lib_Version == 41 && BonamiBase->lib_Revision >= 8));
 }
 
 static CONST_STRPTR
@@ -169,6 +178,52 @@ BAPrintEvent(CONST_STRPTR action, const struct MDNSDiscoveryEvent *ev)
     }
     BAPrintTXT(ev->de_TXT, length);
     BAPrintf("\n");
+}
+
+void
+BAPrintEvent2(CONST_STRPTR action, const struct MDNSDiscoveryEvent2 *ev)
+{
+    LONG count, i, length;
+    char address[64];
+
+    if (ev == NULL) {
+        return;
+    }
+    count = ev->de_AddressCount;
+    if (count > MDNS_DISCOVERY_ADDRESS_MAX) {
+        count = MDNS_DISCOVERY_ADDRESS_MAX;
+    }
+    if (count == 0) {
+        BAPrintf("%-8s %-28s %-22s %-39s %5ld  ", action, ev->de_Name,
+            ev->de_Type, "-", (LONG)ev->de_Port);
+    }
+    for (i = 0; i < count; i++) {
+        if (!BAFormatAddress(&ev->de_Addresses[i], ev->de_InterfaceIndex,
+                address, (LONG)sizeof(address))) {
+            BAStrCopy(address, "<invalid>", (LONG)sizeof(address));
+        }
+        if (i == 0) {
+            BAPrintf("%-8s %-28s %-22s %-39s %5ld  ", action,
+                ev->de_Name, ev->de_Type, address, (LONG)ev->de_Port);
+        } else {
+            BAPrintf("%-8s %-28s %-22s %-39s %5s  ", "", "", "",
+                address, "");
+        }
+        if (i == 0) {
+            length = ev->de_TXTLength;
+            if (length > MDNS_DISCOVERY_TXT_MAX) {
+                length = MDNS_DISCOVERY_TXT_MAX;
+            }
+            BAPrintTXT(ev->de_TXT, length);
+        }
+        BAPrintf("\n");
+    }
+    if (count == 0) {
+        BAPrintf("\n");
+    }
+    if (ev->de_Flags & MDNS_DISCOVERY_ADDRESSES_TRUNCATED) {
+        BAPrintf("         (additional addresses not shown)\n");
+    }
 }
 
 /*------------------------------------------------------------------------*/

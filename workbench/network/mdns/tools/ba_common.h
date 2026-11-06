@@ -7,9 +7,9 @@
  * and string helpers without the C library, and waiting for the events of
  * one discovery operation.
  *
- * Discovery is queued (DISCOVERY.md): an operation's events are read with
- * ReadMDNSEvent() in the tool's own task, and a request lent to mdnsd with
- * RequestMDNSEvent() comes back when there is something to read. A BAWatch
+ * Discovery is queued (DISCOVERY.md): an operation's V1 or V2 events are read
+ * in the tool's own task, and a request lent to mdnsd with RequestMDNSEvent()
+ * comes back when there is something to read. A BAWatch
  * keeps that request, its port and an optional time limit, so that a tool
  * sleeps until there are events, Ctrl-C or the time is up.
  */
@@ -33,6 +33,7 @@
 int  BAAppOpen(void);
 void BAAppClose(void);
 LONG BAAppOpenEngine(void);
+BOOL BAAppHasDiscoveryV2(void);
 void BAAppPrintMDNSError(CONST_STRPTR where, LONG code);
 
 /*------------------------------------------------------------------------*/
@@ -42,6 +43,7 @@ void BAPrintf(CONST_STRPTR fmt, ...);
 /* One line for a discovery event: action, name, type, address, port and
  * the text record's items. */
 void BAPrintEvent(CONST_STRPTR action, const struct MDNSDiscoveryEvent *ev);
+void BAPrintEvent2(CONST_STRPTR action, const struct MDNSDiscoveryEvent2 *ev);
 /* The text record, as it is on the wire, as its items with a space
  * between; a byte that cannot be printed is shown as '.'. */
 void BAPrintTXT(const UBYTE *txt, LONG length);
