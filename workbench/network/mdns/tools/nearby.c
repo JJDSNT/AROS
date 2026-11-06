@@ -45,6 +45,7 @@
 #include <proto/bonami.h>
 
 #include "ba_common.h"
+#include "ba_format.h"
 #include "ba_types.h"
 
 #define ARG_TYPE    0
@@ -56,10 +57,10 @@
 #define ARG_COUNT   6
 
 static const char *NearbyTemplate = "TYPE,ALL/S,DOMAIN/K,TIME/N/K,RAW/S,PORTS/S";
-static const char version_tag[] __attribute__((used)) = "\0$VER: Nearby 41.1 (22.10.2026)";
+static const char version_tag[] __attribute__((used)) = "\0$VER: Nearby 41.2 (5.11.2026)";
 
 static void
-NearbyPrintKind(const struct MDNSDiscoveryEvent *ev, BOOL raw)
+NearbyPrintKind(const struct MDNSDiscoveryEvent2 *ev, BOOL raw)
 {
     if (ev->de_Code == MEVENT_REMOVE) {
         BAPrintf("  gone: %s\n", BATypeFriendly((CONST_STRPTR)ev->de_Type));
@@ -72,9 +73,12 @@ NearbyPrintKind(const struct MDNSDiscoveryEvent *ev, BOOL raw)
 }
 
 static void
-NearbyPrint(const struct MDNSDiscoveryEvent *ev, BOOL raw, BOOL ports)
+NearbyPrint(const struct MDNSDiscoveryEvent2 *ev, BOOL raw, BOOL ports)
 {
     LONG length = ev->de_TXTLength;
+    LONG count, i;
+    char target[MDNS_DISCOVERY_TARGET_MAX * 2 + 2];
+    BOOL haveTarget;
 
     if (ev->de_Code == MEVENT_REMOVE) {
         BAPrintf("  gone: %s\n", ev->de_Name);
@@ -88,11 +92,29 @@ NearbyPrint(const struct MDNSDiscoveryEvent *ev, BOOL raw, BOOL ports)
         }
         return;
     }
-    BAPrintf("  %-26s port %ld", ev->de_Name, (LONG)ev->de_Port);
-    if (ev->de_Address != 0) {
-        BAPrintf("  (%ld.%ld.%ld.%ld)", BA_IP_ARGS(ev->de_Address));
+    haveTarget = ev->de_TargetLength <= MDNS_DISCOVERY_TARGET_MAX &&
+        BAFormatWireName(ev->de_Target, ev->de_TargetLength, target,
+            (LONG)sizeof(target));
+    BAPrintf("  %s", ev->de_Name);
+    if (haveTarget) {
+        BAPrintf(" at %s", target);
     }
-    BAPrintf("\n");
+    BAPrintf(" port %ld\n", (LONG)ev->de_Port);
+    count = ev->de_AddressCount;
+    if (count > MDNS_DISCOVERY_ADDRESS_MAX) {
+        count = MDNS_DISCOVERY_ADDRESS_MAX;
+    }
+    for (i = 0; i < count; i++) {
+        char address[64];
+
+        if (BAFormatAddress(&ev->de_Addresses[i], ev->de_InterfaceIndex,
+                address, (LONG)sizeof(address))) {
+            BAPrintf("      address: %s\n", address);
+        }
+    }
+    if (ev->de_Flags & MDNS_DISCOVERY_ADDRESSES_TRUNCATED) {
+        BAPrintf("      address list truncated\n");
+    }
     if (length > 0) {
         if (length > MDNS_DISCOVERY_TXT_MAX) {
             length = MDNS_DISCOVERY_TXT_MAX;
@@ -108,12 +130,12 @@ NearbyRun(CONST_STRPTR word, BOOL all, LONG timeSecs, BOOL raw, BOOL ports)
 {
     MDNSBrowseRef ref = NULL;
     struct TagItem tags[] = {
-        { MDNS_EventMode, MDNS_EVENT_QUEUE },
+        { MDNS_EventMode, MDNS_EVENT_QUEUE_V2 },
         { MDNS_BrowseRef, (IPTR)&ref },
         { TAG_END, 0 }
     };
     struct BAWatch watch;
-    struct MDNSDiscoveryEvent ev;
+    struct MDNSDiscoveryEvent2 ev;
     BOOL kinds = all || word == NULL;
     CONST_STRPTR type = kinds ? (CONST_STRPTR)MDNS_TYPE_SERVICES_DNS_SD :
         BATypeFromAlias(word);
@@ -143,7 +165,7 @@ NearbyRun(CONST_STRPTR word, BOOL all, LONG timeSecs, BOOL raw, BOOL ports)
         BAPrintf(" (Ctrl-C to stop)...\n\n");
     }
     while ((why = BAWatchWait(&watch)) == BA_WAIT_EVENTS) {
-        while (ReadMDNSEvent(ref, &ev) == MDNS_OK) {
+        while (ReadMDNSEvent2(ref, &ev) == MDNS_OK) {
             if (ev.de_Code != MEVENT_ADD && ev.de_Code != MEVENT_REMOVE) {
                 continue;
             }
@@ -194,8 +216,10 @@ main(void)
         FreeArgs(rda);
         return 20;
     }
-    rc = BAAppOpenEngine();
-    if (rc != MDNS_OK) {
+    if (!BAAppHasDiscoveryV2()) {
+        BAPrintf("Nearby needs bonami.library 41.8 or newer.\n");
+        result = 20;
+    } else if ((rc = BAAppOpenEngine()) != MDNS_OK) {
         BAAppPrintMDNSError("start mDNS", rc);
         result = 20;
     } else {

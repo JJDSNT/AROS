@@ -35,6 +35,7 @@
 #include <proto/bonami.h>
 
 #include "ba_common.h"
+#include "ba_format.h"
 #include "ba_types.h"
 
 #define ARG_NAME    0
@@ -46,13 +47,32 @@
 static const char *HandshakeTemplate = "NAME/A,TYPE/A,DOMAIN/K,TIME/N/K";
 
 static void
-HandshakeReport(const struct MDNSDiscoveryEvent *ev)
+HandshakeReport(const struct MDNSDiscoveryEvent2 *ev)
 {
     LONG length = ev->de_TXTLength;
+    LONG count, i;
+    char target[MDNS_DISCOVERY_TARGET_MAX * 2 + 2];
 
     BAPrintf("\nReached \"%s\":\n", ev->de_Name);
-    if (ev->de_Address != 0) {
-        BAPrintf("  IP:    %ld.%ld.%ld.%ld\n", BA_IP_ARGS(ev->de_Address));
+    if (ev->de_TargetLength <= MDNS_DISCOVERY_TARGET_MAX &&
+        BAFormatWireName(ev->de_Target, ev->de_TargetLength, target,
+            (LONG)sizeof(target))) {
+        BAPrintf("  Host:  %s\n", target);
+    }
+    count = ev->de_AddressCount;
+    if (count > MDNS_DISCOVERY_ADDRESS_MAX) {
+        count = MDNS_DISCOVERY_ADDRESS_MAX;
+    }
+    for (i = 0; i < count; i++) {
+        char address[64];
+
+        if (BAFormatAddress(&ev->de_Addresses[i], ev->de_InterfaceIndex,
+                address, (LONG)sizeof(address))) {
+            BAPrintf("  IP:    %s\n", address);
+        }
+    }
+    if (ev->de_Flags & MDNS_DISCOVERY_ADDRESSES_TRUNCATED) {
+        BAPrintf("  IP:    additional addresses not shown\n");
     }
     BAPrintf("  Port:  %ld\n", (LONG)ev->de_Port);
     if (length > 0) {
@@ -71,12 +91,12 @@ HandshakeOnce(CONST_STRPTR name, CONST_STRPTR type)
 {
     MDNSResolveRef ref = NULL;
     struct TagItem tags[] = {
-        { MDNS_EventMode, MDNS_EVENT_QUEUE },
+        { MDNS_EventMode, MDNS_EVENT_QUEUE_V2 },
         { MDNS_ResolveRef, (IPTR)&ref },
         { TAG_END, 0 }
     };
     struct BAWatch watch;
-    struct MDNSDiscoveryEvent ev;
+    struct MDNSDiscoveryEvent2 ev;
     LONG rc;
     LONG why = BA_WAIT_EVENTS;
     int result = -1;
@@ -93,7 +113,7 @@ HandshakeOnce(CONST_STRPTR name, CONST_STRPTR type)
         return 20;
     }
     while (result < 0 && (why = BAWatchWait(&watch)) == BA_WAIT_EVENTS) {
-        while (result < 0 && ReadMDNSEvent(ref, &ev) == MDNS_OK) {
+        while (result < 0 && ReadMDNSEvent2(ref, &ev) == MDNS_OK) {
             if (ev.de_Code == MEVENT_RESOLVED) {
                 HandshakeReport(&ev);
                 result = 0;
@@ -160,8 +180,10 @@ main(void)
         FreeArgs(rda);
         return 20;
     }
-    rc = BAAppOpenEngine();
-    if (rc != MDNS_OK) {
+    if (!BAAppHasDiscoveryV2()) {
+        BAPrintf("Handshake needs bonami.library 41.8 or newer.\n");
+        result = 20;
+    } else if ((rc = BAAppOpenEngine()) != MDNS_OK) {
         BAAppPrintMDNSError("start mDNS", rc);
         result = 20;
     } else {
