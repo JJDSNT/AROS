@@ -21,12 +21,14 @@
 #define NETMIDI_DISCOVERY_BROWSES 2
 #define NETMIDI_DISCOVERY_ENDPOINT 99   /* a UMP Endpoint Name, 98 bytes,
                                            and its end (M2-124-UM 4.4) */
-#define NETMIDI_DISCOVERY_PEERS 16      /* instances followed at a time: with
-                                           the registrations and searches,
-                                           2 + 2 + 16 = 20 of the
-                                           DNSSD_SESSION_OPERATIONS (24) a
-                                           session can always have
+#define NETMIDI_DISCOVERY_PEERS 16      /* instances followed at a time, on a
+                                           link each: with the registrations
+                                           and searches, 2 + 2 + 16 = 20 of
+                                           the DNSSD_SESSION_OPERATIONS (24)
+                                           a session can always have
                                            (discovery.c checks it) */
+#define NETMIDI_DISCOVERY_WAITING 16    /* instances found past those, kept
+                                           until one followed goes */
 
 #define NETMIDI_DISCOVERY_ADDRESSES 4
 
@@ -55,16 +57,30 @@ struct netmidi_discovered {
                                                    empty */
 };
 
-/* An instance a search found, followed until it goes: what it was last
- * reported as. */
+/* An instance a search found on a link, followed there until it goes:
+ * what its resolve says now. */
 struct netmidi_discovery_peer {
     char name[64];
     uint32_t link;                  /* the interface it was found on */
     int browse;                     /* the search that found it */
     void *resolve;                  /* the operation that follows it */
     uint32_t resolve_id;
-    int reported;                   /* told as present */
-    struct netmidi_discovered last; /* what it was told as */
+    int reachable;                  /* its port and an address are known */
+    struct netmidi_discovered now;  /* what the resolve says of it */
+};
+
+/* An instance found while every peer slot was taken: followed when one is
+ * free. */
+struct netmidi_discovery_waiting {
+    char name[64];
+    uint32_t link;
+    int browse;
+};
+
+/* An instance as it was reported: present on any link, by its name. */
+struct netmidi_discovery_told {
+    int used;
+    struct netmidi_discovered last; /* what it was told as, present */
 };
 
 struct netmidi_discovery {
@@ -95,6 +111,8 @@ struct netmidi_discovery {
     } browse[NETMIDI_DISCOVERY_BROWSES];
     int browses;
     struct netmidi_discovery_peer peer[NETMIDI_DISCOVERY_PEERS];
+    struct netmidi_discovery_waiting waiting[NETMIDI_DISCOVERY_WAITING];
+    struct netmidi_discovery_told told[NETMIDI_DISCOVERY_PEERS];
     int reading;                    /* mdnsd said there are events: read
                                        until there are none */
 };
@@ -141,12 +159,14 @@ int netmidi_discovery_browse(struct netmidi_discovery *discovery,
 int netmidi_discovery_signal(const struct netmidi_discovery *discovery);
 /* The next instance that appeared, changed or left, 1, or 0 when there is
  * none waiting. Called until it returns 0, after the signal (or on any
- * turn: without the signal it does nothing). An instance is reported as
- * present once its port and an address are known, and again when its
- * addresses, port or endpoint name change; it is followed until it goes.
- * A search whose events were lost is begun again, and its instances
- * reported anew. Our own registrations come back here too
- * (netmidi_discovery_own()). */
+ * turn). An instance is one name a search found, on as many links as it is
+ * there: it is reported as present once its port and an address are known
+ * on one of them - as it is on one with an IPv4 address, if any - again
+ * when that changes, and as gone when it is reachable on none. One found
+ * past the peers followed is followed when one of them goes. When mdnsd's
+ * events were lost, or mdnsd ended, what was present is reported gone, and
+ * present again as the searches begun again find it. Our own registrations
+ * come back here too (netmidi_discovery_own()). */
 int netmidi_discovery_next(struct netmidi_discovery *discovery,
                            struct netmidi_discovered *event);
 /* Is name one of ours, as mdnsd announced it? A conflict may have given a

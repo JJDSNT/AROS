@@ -37,8 +37,11 @@ void netmidi_discovery_begin(struct netmidi_discovery *discovery)
         return;
     for (i = 0; i < discovery->count; ++i)
         discovery->service[i].wanted = 0;
-    /* a search is asked for anew by the transport that wants it */
+    /* a search is asked for anew by the transport that wants it, for
+       transports begun anew: what was told them is forgotten, not reported
+       gone */
     stop_browses(discovery);
+    memset(discovery->told, 0, sizeof(discovery->told));
     discovery->browses = 0;
     discovery->reading = 0;
     /* what changed is seen to at once */
@@ -222,7 +225,9 @@ static size_t text_to_txt(const char *text, uint8_t *txt, size_t size)
     return at;
 }
 
-/* The peers a search found are followed no more. */
+/* The peers a search found (every search: -1) are followed no more, and
+ * those waiting are forgotten. What was told of them as present is told
+ * gone by netmidi_discovery_next(). */
 static void drop_peers(struct netmidi_discovery *discovery, int browse)
 {
     int i;
@@ -236,7 +241,12 @@ static void drop_peers(struct netmidi_discovery *discovery, int browse)
             DNSSD_Cancel(peer->resolve);
         memset(peer, 0, sizeof(*peer));
     }
+    for (i = 0; i < NETMIDI_DISCOVERY_WAITING; ++i)
+        if (browse < 0 || discovery->waiting[i].browse == browse)
+            discovery->waiting[i].name[0] = 0;
 }
+
+static void follow_waiting(struct netmidi_discovery *discovery);
 
 /* The service went away, or restarted: what it held for us went with it,
  * and is asked for again at the next poll. */
@@ -427,6 +437,8 @@ int netmidi_discovery_poll(struct netmidi_discovery *discovery, uint64_t now)
         discovery->browse[i].id =
             DNSSD_OperationID(discovery->browse[i].reference);
     }
+    /* those mdnsd had no room to follow are tried again */
+    follow_waiting(discovery);
     return registered;
 }
 
@@ -446,20 +458,90 @@ static void stop_browses(struct netmidi_discovery *discovery)
     discovery->reading = 0;
 }
 
-/* A search found an instance: it is followed - its host, port and TXT -
- * until it goes, by a resolve with no time limit. */
+/* Is name, length bytes, that of a peer or a waiting instance? */
+static int same_name(const char *name, const UBYTE *label, ULONG length)
+{
+    return strnlen(name, 64) == length && memcmp(name, label, length) == 0;
+}
+
+/* An instance found while every peer slot was taken, or that mdnsd had no
+ * room to follow: kept, and followed when it can be. */
+static void wait_for_room(struct netmidi_discovery *discovery, int browse,
+                          uint32_t link, const char *name)
+{
+    int i;
+
+    for (i = 0; i < NETMIDI_DISCOVERY_WAITING; ++i) {
+        struct netmidi_discovery_waiting *w = &discovery->waiting[i];
+
+        if (!w->name[0]) {
+            memcpy(w->name, name, sizeof(w->name));
+            w->link = link;
+            w->browse = browse;
+            return;
+        }
+    }
+    printf("%s\"%s\" is not followed: more instances than are kept\n", TAG,
+           name);
+}
+
+/* Follows an instance on a link, in a free slot: its host, port and TXT,
+ * until it goes, by a resolve with no time limit. 0 when mdnsd has no room
+ * for it now. */
+static int follow(struct netmidi_discovery *discovery, int slot, int browse,
+                  uint32_t link, const char *name)
+{
+    struct netmidi_discovery_peer *peer = &discovery->peer[slot];
+
+    memcpy(peer->name, name, sizeof(peer->name));
+    peer->link = link;
+    peer->browse = browse;
+    if (DNSSD_Resolve(discovery->session, (CONST_STRPTR)peer->name,
+                      (CONST_STRPTR)discovery->browse[browse].type,
+                      (DNSSDOperationRef *)&peer->resolve,
+                      DNSSD_Interface, link, DNSSD_Timeout, 0,
+                      TAG_DONE) != DNSSD_OK) {
+        memset(peer, 0, sizeof(*peer));
+        return 0;
+    }
+    peer->resolve_id = DNSSD_OperationID(peer->resolve);
+    return 1;
+}
+
+/* Those waiting are followed while there are free slots, first come first. */
+static void follow_waiting(struct netmidi_discovery *discovery)
+{
+    int w, slot;
+
+    if (!discovery->session)
+        return;
+    for (w = 0; w < NETMIDI_DISCOVERY_WAITING; ++w) {
+        struct netmidi_discovery_waiting *waiting = &discovery->waiting[w];
+
+        if (!waiting->name[0])
+            continue;
+        for (slot = 0; slot < NETMIDI_DISCOVERY_PEERS &&
+                       discovery->peer[slot].name[0]; ++slot)
+            ;
+        if (slot == NETMIDI_DISCOVERY_PEERS ||
+            !follow(discovery, slot, waiting->browse, waiting->link,
+                    waiting->name))
+            return;                 /* no room yet: at the next poll */
+        waiting->name[0] = 0;
+    }
+}
+
+/* A search found an instance on a link: it is followed, or waits for a
+ * slot. */
 static void peer_found(struct netmidi_discovery *discovery, int browse,
                        const struct DNSSDEvent *event)
 {
     const UBYTE *label = (const UBYTE *)event + event->de_Instance.dr_Offset;
     ULONG length = event->de_Instance.dr_Size;
-    char type[256];
+    char name[64];
     int i, slot = -1;
 
-    if (length == 0 || length > 63 ||
-        DNSSD_NameToText((const UBYTE *)event + event->de_Type.dr_Offset,
-                         event->de_Type.dr_Size, (STRPTR)type,
-                         sizeof(type)) < 0)
+    if (length == 0 || length > 63)
         return;
     for (i = 0; i < NETMIDI_DISCOVERY_PEERS; ++i) {
         const struct netmidi_discovery_peer *peer = &discovery->peer[i];
@@ -468,32 +550,55 @@ static void peer_found(struct netmidi_discovery *discovery, int browse,
             if (slot < 0)
                 slot = i;
         } else if (peer->browse == browse && peer->link == event->de_Interface &&
-                   strnlen(peer->name, sizeof(peer->name)) == length &&
-                   memcmp(peer->name, label, length) == 0) {
+                   same_name(peer->name, label, length)) {
             return;                 /* followed already */
         }
     }
-    if (slot < 0)
-        return;                     /* more peers than are followed */
-    memcpy(discovery->peer[slot].name, label, length);
-    discovery->peer[slot].name[length] = 0;
-    discovery->peer[slot].link = event->de_Interface;
-    discovery->peer[slot].browse = browse;
-    if (DNSSD_Resolve(discovery->session,
-                      (CONST_STRPTR)discovery->peer[slot].name,
-                      (CONST_STRPTR)type,
-                      (DNSSDOperationRef *)&discovery->peer[slot].resolve,
-                      DNSSD_Interface, event->de_Interface,
-                      DNSSD_Timeout, 0, TAG_DONE) != DNSSD_OK) {
-        memset(&discovery->peer[slot], 0, sizeof(discovery->peer[slot]));
-        return;
+    for (i = 0; i < NETMIDI_DISCOVERY_WAITING; ++i) {
+        const struct netmidi_discovery_waiting *w = &discovery->waiting[i];
+
+        if (w->name[0] && w->browse == browse &&
+            w->link == event->de_Interface && same_name(w->name, label, length))
+            return;                 /* waiting already */
     }
-    discovery->peer[slot].resolve_id =
-        DNSSD_OperationID(discovery->peer[slot].resolve);
+    memset(name, 0, sizeof(name));
+    memcpy(name, label, length);
+    if (slot < 0 || !follow(discovery, slot, browse, event->de_Interface, name))
+        wait_for_room(discovery, browse, event->de_Interface, name);
 }
 
-/* What a resolve says of a peer, as it is reported: every address, IPv4
- * first, its port and the endpoint name of its TXT record. */
+/* A search says an instance left a link: followed there no more, and its
+ * slot goes to one waiting. */
+static void peer_left(struct netmidi_discovery *discovery, int browse,
+                      const struct DNSSDEvent *event)
+{
+    const UBYTE *label = (const UBYTE *)event + event->de_Instance.dr_Offset;
+    ULONG length = event->de_Instance.dr_Size;
+    int i;
+
+    for (i = 0; i < NETMIDI_DISCOVERY_PEERS; ++i) {
+        struct netmidi_discovery_peer *peer = &discovery->peer[i];
+
+        if (!peer->name[0] || peer->browse != browse ||
+            peer->link != event->de_Interface ||
+            !same_name(peer->name, label, length))
+            continue;
+        DNSSD_Cancel(peer->resolve);
+        memset(peer, 0, sizeof(*peer));
+        follow_waiting(discovery);
+        return;
+    }
+    for (i = 0; i < NETMIDI_DISCOVERY_WAITING; ++i) {
+        struct netmidi_discovery_waiting *w = &discovery->waiting[i];
+
+        if (w->name[0] && w->browse == browse &&
+            w->link == event->de_Interface && same_name(w->name, label, length))
+            w->name[0] = 0;
+    }
+}
+
+/* What a resolve says of a peer: every address, IPv4 first, its port and
+ * the endpoint name of its TXT record. */
 static void describe(const struct netmidi_discovery_peer *peer,
                      const struct DNSSDEvent *event,
                      struct netmidi_discovered *seen)
@@ -577,17 +682,18 @@ static int registration_event(struct netmidi_discovery *discovery, int i,
     return 0;
 }
 
-/* One event of the session: 1 with *seen to report, 0 for nothing. */
-static int take(struct netmidi_discovery *discovery,
-                const struct DNSSDEvent *event,
-                struct netmidi_discovered *seen)
+/* One event of the session, into what is known of the peers. */
+static void take(struct netmidi_discovery *discovery,
+                 const struct DNSSDEvent *event)
 {
     int i;
 
     for (i = 0; i < discovery->count; ++i)
         if (discovery->service[i].reference &&
-            event->de_Operation == discovery->service[i].id)
-            return registration_event(discovery, i, event);
+            event->de_Operation == discovery->service[i].id) {
+            registration_event(discovery, i, event);
+            return;
+        }
     for (i = 0; i < discovery->browses; ++i) {
         if (!discovery->browse[i].reference ||
             event->de_Operation != discovery->browse[i].id)
@@ -595,29 +701,7 @@ static int take(struct netmidi_discovery *discovery,
         if (event->de_Kind == DNSSD_EVENT_ADD) {
             peer_found(discovery, i, event);
         } else if (event->de_Kind == DNSSD_EVENT_REMOVE) {
-            const UBYTE *label =
-                (const UBYTE *)event + event->de_Instance.dr_Offset;
-            int k;
-
-            for (k = 0; k < NETMIDI_DISCOVERY_PEERS; ++k) {
-                struct netmidi_discovery_peer *peer = &discovery->peer[k];
-                int told;
-
-                if (!peer->name[0] || peer->browse != i ||
-                    peer->link != event->de_Interface ||
-                    strnlen(peer->name, sizeof(peer->name)) !=
-                        event->de_Instance.dr_Size ||
-                    memcmp(peer->name, label, event->de_Instance.dr_Size) != 0)
-                    continue;
-                told = peer->reported;
-                if (told) {
-                    *seen = peer->last;
-                    seen->present = 0;
-                }
-                DNSSD_Cancel(peer->resolve);
-                memset(peer, 0, sizeof(*peer));
-                return told;
-            }
+            peer_left(discovery, i, event);
         } else if (event->de_Kind == DNSSD_EVENT_END) {
             /* begun again at the next poll */
             drop_peers(discovery, i);
@@ -625,7 +709,7 @@ static int take(struct netmidi_discovery *discovery,
             discovery->browse[i].reference = NULL;
             discovery->last_attempt = 0;
         }
-        return 0;
+        return;
     }
     for (i = 0; i < NETMIDI_DISCOVERY_PEERS; ++i) {
         struct netmidi_discovery_peer *peer = &discovery->peer[i];
@@ -634,35 +718,95 @@ static int take(struct netmidi_discovery *discovery,
             event->de_Operation != peer->resolve_id)
             continue;
         if (event->de_Kind == DNSSD_EVENT_RESOLVED) {
-            struct netmidi_discovered now;
+            /* reachable once its port and an address are known; one that
+               lost its last address is reachable no more */
+            describe(peer, event, &peer->now);
+            peer->reachable = peer->now.address_count && peer->now.port;
+        } else if (event->de_Kind == DNSSD_EVENT_REMOVE) {
+            peer->reachable = 0;
+        }
+        return;
+    }
+}
 
-            describe(peer, event, &now);
-            /* one that lost its last address can be reached no more: gone,
-               until one comes back */
-            if (!now.address_count && peer->reported) {
-                peer->reported = 0;
-                *seen = peer->last;
-                seen->present = 0;
-                return 1;
-            }
-            /* told when its port and an address are known, and again when
-               what it advertises changes */
-            if (!now.address_count || !now.port ||
-                (peer->reported && !differs(&now, &peer->last)))
-                return 0;
-            now.present = 1;
-            peer->last = now;
-            peer->reported = 1;
-            *seen = now;
-            return 1;
-        }
-        if (event->de_Kind == DNSSD_EVENT_REMOVE && peer->reported) {
-            peer->reported = 0;
-            *seen = peer->last;
+/* The peer an instance is reported as: one reachable on a link with an
+ * IPv4 address, which the transports speak, else any reachable; NULL when
+ * it is reachable on no link. */
+static const struct netmidi_discovery_peer *
+instance(const struct netmidi_discovery *discovery, int browse,
+         const char *name)
+{
+    const struct netmidi_discovery_peer *any = NULL;
+    int i;
+
+    for (i = 0; i < NETMIDI_DISCOVERY_PEERS; ++i) {
+        const struct netmidi_discovery_peer *peer = &discovery->peer[i];
+
+        if (!peer->name[0] || !peer->reachable || peer->browse != browse ||
+            strcmp(peer->name, name) != 0)
+            continue;
+        if (peer->now.address)
+            return peer;
+        if (!any)
+            any = peer;
+    }
+    return any;
+}
+
+/* What was told and what is so now, one difference at a time: an instance
+ * reachable on no link is told gone; one newly reachable, or reachable now
+ * as something else, is told present. 1 with *seen, 0 when all was told. */
+static int reconcile(struct netmidi_discovery *discovery,
+                     struct netmidi_discovered *seen)
+{
+    int i, k, free_slot;
+
+    for (i = 0; i < NETMIDI_DISCOVERY_PEERS; ++i) {
+        struct netmidi_discovery_told *told = &discovery->told[i];
+
+        if (told->used &&
+            !instance(discovery, told->last.browse, told->last.name)) {
+            *seen = told->last;
             seen->present = 0;
+            told->used = 0;
             return 1;
         }
-        return 0;
+    }
+    for (i = 0; i < NETMIDI_DISCOVERY_PEERS; ++i) {
+        const struct netmidi_discovery_peer *peer = &discovery->peer[i];
+        const struct netmidi_discovery_peer *now;
+
+        if (!peer->name[0] || !peer->reachable)
+            continue;
+        now = instance(discovery, peer->browse, peer->name);
+        if (now != peer)
+            continue;               /* the instance is told as another */
+        free_slot = -1;
+        for (k = 0; k < NETMIDI_DISCOVERY_PEERS; ++k) {
+            struct netmidi_discovery_told *told = &discovery->told[k];
+
+            if (!told->used) {
+                if (free_slot < 0)
+                    free_slot = k;
+                continue;
+            }
+            if (told->last.browse == peer->browse &&
+                strcmp(told->last.name, peer->name) == 0)
+                break;
+        }
+        if (k < NETMIDI_DISCOVERY_PEERS) {
+            if (!differs(&peer->now, &discovery->told[k].last))
+                continue;           /* told so already */
+        } else if (free_slot < 0) {
+            continue;               /* cannot be: one told per instance */
+        } else {
+            k = free_slot;
+        }
+        discovery->told[k].used = 1;
+        discovery->told[k].last = peer->now;
+        discovery->told[k].last.present = 1;
+        *seen = discovery->told[k].last;
+        return 1;
     }
     return 0;
 }
@@ -738,7 +882,13 @@ void netmidi_discovery_address_text(const struct netmidi_address *address,
 int netmidi_discovery_next(struct netmidi_discovery *discovery,
                            struct netmidi_discovered *seen)
 {
-    if (!discovery || !seen || !discovery->library || !discovery->session)
+    if (!discovery || !seen)
+        return 0;
+    /* what changed and was not told yet, before what mdnsd has to say -
+       also when mdnsd has ended: what it found is told gone */
+    if (reconcile(discovery, seen))
+        return 1;
+    if (!discovery->library || !discovery->session)
         return 0;
     /* only when mdnsd said there are events: the session's message (the
        library's, taken off our port, never replied) */
@@ -761,13 +911,15 @@ int netmidi_discovery_next(struct netmidi_discovery *discovery,
 
         if (result == DNSSD_OK) {
             if (buffer.event.de_Kind == DNSSD_EVENT_LOST) {
-                /* events were dropped: the searches are begun again at
-                   the next poll, which reports what is there anew */
+                /* events were dropped: what was found is told gone, and
+                   present again as the searches begun again at the next
+                   poll find it */
                 stop_browses(discovery);
                 discovery->last_attempt = 0;
-                continue;
+            } else {
+                take(discovery, &buffer.event);
             }
-            if (take(discovery, &buffer.event, seen))
+            if (reconcile(discovery, seen))
                 return 1;
             continue;
         }
@@ -785,7 +937,7 @@ int netmidi_discovery_next(struct netmidi_discovery *discovery,
         break;
     }
     discovery->reading = 0;
-    return 0;
+    return reconcile(discovery, seen);
 }
 
 void netmidi_discovery_close(struct netmidi_discovery *discovery)
