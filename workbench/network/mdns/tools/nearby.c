@@ -122,7 +122,7 @@ NearbyPrint(const struct SDService *sv, BOOL gone, BOOL raw, BOOL ports)
         for (i = 0; i < sv->sv_AddressCount; i++) {
             char text[64];
 
-            SDAddressText(&sv->sv_Addresses[i], text, (LONG)sizeof(text));
+            DNSSD_AddressToText(&sv->sv_Addresses[i], (STRPTR)text, sizeof(text));
             SDPrintf("%s%s", (CONST_STRPTR)(i != 0 ? ", " : ""), text);
         }
         SDPrintf(")");

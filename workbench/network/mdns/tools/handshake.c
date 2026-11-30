@@ -90,7 +90,7 @@ HandshakeReport(CONST_STRPTR name, const struct DNSSDEvent *e)
     for (i = 0; i < count; i++) {
         char text[64];
 
-        SDAddressText(&addresses[i], text, (LONG)sizeof(text));
+        DNSSD_AddressToText(&addresses[i], (STRPTR)text, sizeof(text));
         SDPrintf(SDMsg(MSG_HANDSHAKE_IP), text);
     }
     SDPrintf(SDMsg(MSG_HANDSHAKE_PORT), (LONG)e->de_Port);
