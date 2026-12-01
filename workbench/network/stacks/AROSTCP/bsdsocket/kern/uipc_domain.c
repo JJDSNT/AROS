@@ -66,6 +66,7 @@
 
 #include <kern/amiga_includes.h>
 #include <kern/uipc_domain_protos.h>
+#include <protos/kern/kern_random_protos.h>
 #include <net/netmodule.h>
 
 /* --- start moved from sys/domain.h --- */
@@ -238,6 +239,8 @@ pfslowtimo()
 {
     register struct domain *dp;
     register struct protosw *pr;
+
+    kern_random_slowtimo();
 
     for(dp = domains; dp; dp = dp->dom_next)
         for(pr = dp->dom_protosw; pr < dp->dom_protoswNPROTOSW; pr++)

@@ -5,4 +5,6 @@
 void kern_random(void *buf, size_t len);
 u_int32_t kern_random32(void);
 
+extern void kern_random_slowtimo(void);
+
 #endif

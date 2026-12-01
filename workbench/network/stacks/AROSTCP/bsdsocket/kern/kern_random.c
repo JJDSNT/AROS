@@ -28,9 +28,11 @@
 #include <protos/kern/kern_random_protos.h>
 
 #define POOL    256
+#define MAXAGE  120             /* half seconds the pool is kept */
 
 static UBYTE pool[POOL];
 static int left;                        /* bytes not handed out, at the end of pool */
+static int age;                         /* half seconds since it was filled */
 
 void
 kern_random(void *buf, size_t len)
@@ -45,6 +47,7 @@ kern_random(void *buf, size_t len)
         if(left == 0) {
             arc4random_buf(pool, POOL);
             left = POOL;
+            age = 0;
         }
         n = len < (size_t)left ? len : (size_t)left;
         from = pool + POOL - left;
@@ -53,6 +56,22 @@ kern_random(void *buf, size_t len)
         left -= n;
         p += n;
         len -= n;
+    }
+    splx(s);
+}
+
+/*
+ * Every half second: a pool that is not used up must not be handed out long
+ * after it was drawn, when the machine may have more entropy than it had.
+ */
+void
+kern_random_slowtimo(void)
+{
+    spl_t s = splnet();
+
+    if(left > 0 && ++age >= MAXAGE) {
+        bzero(pool, POOL);
+        left = 0;
     }
     splx(s);
 }
