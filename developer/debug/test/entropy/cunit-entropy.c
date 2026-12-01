@@ -102,6 +102,61 @@ void testAPI(void)
     CU_ASSERT_EQUAL(GetEntropy(buf, sizeof(buf)), (LONG)sizeof(buf));
 }
 
+/* GetSeededEntropy(): all the bytes or none; what it has delivered once it goes on to. */
+void testSEEDED(void)
+{
+    UBYTE buf[64];
+    ULONG i, n = 0;
+    LONG r;
+
+    if (EntropyBase->lib_Version < ENTROPY_SEEDED_VERSION)
+        return;                             /* an older resource has no such call */
+
+    CU_ASSERT_EQUAL(GetSeededEntropy(NULL, 32), ENTROPYERR_PARAM);
+
+    memset(buf, 0xA5, sizeof(buf));
+    r = GetSeededEntropy(buf, 32);
+    for (i = 0; i < 32; i++)
+        n += buf[i] != 0xA5;
+    if (r == ENTROPYERR_OK)
+    {
+        CU_ASSERT_TRUE(n > 16);
+        CU_ASSERT_EQUAL(GetSeededEntropy(buf, 0), ENTROPYERR_OK);
+        for (i = 0; i < 16; i++)
+            CU_ASSERT_EQUAL(GetSeededEntropy(buf, 32), ENTROPYERR_OK);
+    }
+    else
+    {
+        CU_ASSERT_TRUE(r == ENTROPYERR_NOTSEEDED || r == ENTROPYERR_NOSOURCE);
+        CU_ASSERT_EQUAL(n, 0);
+    }
+    for (i = 32; i < sizeof(buf); i++)
+        CU_ASSERT_EQUAL(buf[i], 0xA5);
+
+    /* Best effort delivers either way. */
+    CU_ASSERT_EQUAL(GetEntropy(buf, 32), 32);
+}
+
+/* Nobody's AddEntropy() seeds the resource, whatever it claims. */
+void testNOSEEDBYADD(void)
+{
+    UBYTE sample[64], buf[32];
+    LONG before;
+    ULONG i;
+
+    if (EntropyBase->lib_Version < ENTROPY_SEEDED_VERSION)
+        return;
+
+    memset(sample, 0x5a, sizeof(sample));
+    before = GetSeededEntropy(buf, sizeof(buf));
+    for (i = 0; i < 16; i++)
+        AddEntropy(sample, sizeof(sample), sizeof(sample) * 8);
+    if (before == ENTROPYERR_NOSOURCE)
+        CU_ASSERT_EQUAL(GetSeededEntropy(buf, sizeof(buf)), ENTROPYERR_NOSOURCE);
+    if (before == ENTROPYERR_OK)
+        CU_ASSERT_EQUAL(GetSeededEntropy(buf, sizeof(buf)), ENTROPYERR_OK);
+}
+
 /* GetEntropy() must fill exactly length bytes and not one byte more. */
 void testBOUNDS(void)
 {
@@ -311,6 +366,8 @@ int main(void)
     if ((NULL == CU_add_test(pSuite, "OpenResource()", testOPEN)) ||
         (NULL == CU_add_test(pSuite, "GetEntropyInfo()", testINFO)) ||
         (NULL == CU_add_test(pSuite, "GetEntropy() API", testAPI)) ||
+        (NULL == CU_add_test(pSuite, "GetSeededEntropy()", testSEEDED)) ||
+        (NULL == CU_add_test(pSuite, "AddEntropy() does not seed", testNOSEEDBYADD)) ||
         (NULL == CU_add_test(pSuite, "GetEntropy() bounds", testBOUNDS)) ||
         (NULL == CU_add_test(pSuite, "successive blocks differ", testDISTINCT)) ||
         (NULL == CU_add_test(pSuite, "output not constant", testNOTCONSTANT)) ||

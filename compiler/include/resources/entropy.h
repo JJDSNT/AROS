@@ -12,7 +12,7 @@
 #define ENTROPYNAME     "entropy.resource"
 
 /* entropy.resource version */
-#define ENTROPY_VERSION 1
+#define ENTROPY_VERSION 2
 #define ENTROPY_REVISION 0
 
 /*
@@ -29,5 +29,18 @@
 
 #define EIF_SOFTWARE    (1L << EIB_SOFTWARE)
 #define EIF_HARDWARE    (1L << EIB_HARDWARE)
+
+/*
+ * The resource is the C runtime's, which programs get their random bytes from:
+ * getentropy() and arc4random_buf(). GetSeededEntropy() is there for it from
+ * this version on; OpenResource() takes no version, it looks at lib_Version.
+ */
+#define ENTROPY_SEEDED_VERSION  2
+
+/* Results of GetSeededEntropy(). With any but the first, nothing was written. */
+#define ENTROPYERR_OK           0       /* all the bytes were written        */
+#define ENTROPYERR_PARAM        (-1)    /* no buffer                         */
+#define ENTROPYERR_NOTSEEDED    (-2)    /* there is a source: it may come    */
+#define ENTROPYERR_NOSOURCE     (-3)    /* there is none, until a reset      */
 
 #endif /* RESOURCES_ENTROPY_H */

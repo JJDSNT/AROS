@@ -23,6 +23,10 @@
 /* How often the back-end is asked for its first seed, at initialisation. */
 #define ENTROPY_SEED_TRIES 512
 
+/* How often by one GetSeededEntropy(), with the lock held: what they bring
+   stays, and the next call goes on from there. */
+#define ENTROPY_CALL_TRIES 8
+
 struct EntropyBase;
 
 /*
@@ -35,6 +39,9 @@ struct EntropyBase;
  * resource treats whatever it returns as an additional seed - it is always
  * run through the CSPRNG, never handed to the caller directly - so a weak or
  * even hostile source can only ever help, never weaken, the output.
+ *
+ * It is called with eb_Lock held and must not wait: how much it may do is
+ * limited by itself, not by its caller, which limits how often it is called.
  */
 typedef ULONG (*entropy_hwfn)(struct EntropyBase *EntropyBase,
                               UBYTE *buffer, ULONG length, ULONG *bits);
@@ -79,6 +86,19 @@ void Entropy_Credit(struct EntropyBase *EntropyBase,
    FALSE if it brought nothing. */
 BOOL Entropy_CreditHardware(struct EntropyBase *EntropyBase);
 
+/* Ask the back-end until it has brought a seed or has nothing, at most tries
+   times. Whether the resource is seeded. */
+BOOL Entropy_SeedHardware(struct EntropyBase *EntropyBase, ULONG tries);
+
+/* GetSeededEntropy(): ENTROPYERR_xxx. Either all of out is written or none of
+   it. The caller holds eb_Lock. */
+LONG Entropy_DeliverSeeded(struct EntropyBase *EntropyBase,
+                           UBYTE *out, ULONG len);
+
+/* Freshen the key from all sources, then produce len bytes. The caller holds
+   eb_Lock. */
+void Entropy_Deliver(struct EntropyBase *EntropyBase, UBYTE *out, ULONG len);
+
 /* Produce len bytes of CSPRNG output into out, advancing (and erasing) the
    key as it goes so past output cannot be recomputed from the new state. */
 void Entropy_CRNG_Generate(struct EntropyBase *EntropyBase,
@@ -94,6 +114,9 @@ ULONG Entropy_GatherSoftware(struct EntropyBase *EntropyBase,
 
 /* --- Hardware back-end hook (entropy_hw.c, overridable per arch) --------- */
 
+/* Whether there is a source is decided here, once: eb_HWGather stays NULL when
+   there is none, and GetSeededEntropy() says so for good. A source that has
+   nothing just then (it warms up, it stalls) is installed all the same. */
 /* Called once at resource init.  The generic implementation installs no
    hardware source; an architecture override detects CPU/board entropy
    hardware (e.g. x86 RDRAND/RDSEED) and, if present, sets eb_HWGather plus
