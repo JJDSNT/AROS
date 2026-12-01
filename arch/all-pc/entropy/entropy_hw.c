@@ -104,7 +104,10 @@ static int hw_word(int use_seed, xword *v)
 
     for (tries = 0; tries < 64; tries++)
     {
-        if (use_seed ? hw_rdseed(v) : hw_rdrand(v))
+        /* RDSEED's 0 is no answer: the 16- and 32-bit forms of some CPUs give
+           it with the carry set when there is none (AMD-SB-7055; i386 uses
+           the 32-bit form). Of good words that loses none to speak of. */
+        if (use_seed ? (hw_rdseed(v) && *v != 0) : hw_rdrand(v))
             return 1;
         hw_pause();
     }
