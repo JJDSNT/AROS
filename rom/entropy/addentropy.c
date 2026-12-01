@@ -70,6 +70,7 @@
     ObtainSemaphore(&EntropyBase->eb_Lock);
 
     Entropy_CRNG_Reseed(EntropyBase, (const UBYTE *)data, length);
+    Entropy_DropStock(EntropyBase);
 
     ReleaseSemaphore(&EntropyBase->eb_Lock);
 

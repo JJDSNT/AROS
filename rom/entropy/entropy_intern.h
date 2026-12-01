@@ -20,6 +20,12 @@
 /* Credited bits that make a seed: as many as the key has. */
 #define ENTROPY_SEED_BITS 256
 
+/* Requests of up to so many bytes are served from a stock of output, so that
+   one for a port or a packet's number does not cost a gathering and a reseed.
+   Keys are longer. The stock is never older than the seed or what is mixed in. */
+#define ENTROPY_STOCKSZ 256
+#define ENTROPY_SMALL   8
+
 /* How often the back-end is asked for its first seed, at initialisation. */
 #define ENTROPY_SEED_TRIES 512
 
@@ -56,6 +62,10 @@ struct EntropyBase
     ULONG                   eb_Bits;        /* credited to eb_Pool          */
     BOOL                    eb_Seeded;      /* the key has had such a seed  */
 
+    /* Output made and not given yet, at the end of eb_Stock. */
+    UBYTE                   eb_Stock[ENTROPY_STOCKSZ];
+    ULONG                   eb_Left;
+
     /* Hardware back-end, installed by Entropy_HW_Init() (NULL = software). */
     entropy_hwfn            eb_HWGather;
     APTR                    eb_HWData;      /* private to the back-end      */
@@ -78,6 +88,16 @@ void Entropy_Credit(struct EntropyBase *EntropyBase,
 /* Ask the back-end once, if there is one, and credit what it brings.
    FALSE if it brought nothing. */
 BOOL Entropy_CreditHardware(struct EntropyBase *EntropyBase);
+
+/* Freshen the key from all sources, then produce len bytes. The caller holds
+   eb_Lock. */
+void Entropy_Fresh(struct EntropyBase *EntropyBase, UBYTE *out, ULONG len);
+
+/* The same from the stock, up to ENTROPY_SMALL bytes: wiped as they are given. */
+void Entropy_FromStock(struct EntropyBase *EntropyBase, UBYTE *out, ULONG len);
+
+/* Throw the stock away: it was made before what the key has had now. */
+void Entropy_DropStock(struct EntropyBase *EntropyBase);
 
 /* Produce len bytes of CSPRNG output into out, advancing (and erasing) the
    key as it goes so past output cannot be recomputed from the new state. */

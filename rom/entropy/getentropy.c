@@ -28,7 +28,7 @@
         Fill a buffer with cryptographically-suitable random bytes.
 
         The bytes are produced by the resource's ChaCha20 CSPRNG, which is
-        reseeded on every call from the generic software collector and, on
+        reseeded from the generic software collector and, on
         platforms that provide one, a CPU/board hardware entropy source (for
         example the x86 RDRAND/RDSEED instructions).  Hardware output is only
         ever mixed into the CSPRNG, never returned verbatim, so a weak or
@@ -43,6 +43,11 @@
         success), or -1 if buffer is NULL.
 
     NOTES
+        A request of more than eight bytes is reseeded for.  Smaller ones are
+        served from a stock of 256 bytes made at once, each byte given once
+        and wiped; it is thrown away when the resource is (re)seeded or
+        AddEntropy() is called.
+
         This function is safe to call from multiple tasks; access to the pool
         is serialised internally.  It must not be called from interrupts (it
         obtains a semaphore).
@@ -64,9 +69,6 @@
 {
     AROS_LIBFUNC_INIT
 
-    UBYTE seed[128];
-    ULONG n;
-
     if (buffer == NULL)
         return -1;
     if (length == 0)
@@ -74,16 +76,10 @@
 
     ObtainSemaphore(&EntropyBase->eb_Lock);
 
-    /* Freshen the pool from the always-available software collector... */
-    n = Entropy_GatherSoftware(EntropyBase, seed, sizeof(seed));
-    Entropy_CRNG_Reseed(EntropyBase, seed, n);
-
-    /* ...and from the hardware source, when one is installed. */
-    Entropy_CreditHardware(EntropyBase);
-
-    Entropy_CRNG_Generate(EntropyBase, (UBYTE *)buffer, length);
-
-    Entropy_Wipe(seed, sizeof(seed));
+    if (length <= ENTROPY_SMALL)
+        Entropy_FromStock(EntropyBase, (UBYTE *)buffer, length);
+    else
+        Entropy_Fresh(EntropyBase, (UBYTE *)buffer, length);
 
     ReleaseSemaphore(&EntropyBase->eb_Lock);
 

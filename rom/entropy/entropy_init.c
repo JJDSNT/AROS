@@ -42,6 +42,7 @@ static int Entropy_Init(struct EntropyBase *EntropyBase)
     EntropyBase->eb_HWGather = NULL;
     EntropyBase->eb_HWData   = NULL;
     EntropyBase->eb_Seeded   = FALSE;
+    EntropyBase->eb_Left     = 0;
     Entropy_Wipe(EntropyBase->eb_Pool, sizeof(EntropyBase->eb_Pool));
     EntropyBase->eb_Flags    = EIF_SOFTWARE;
 

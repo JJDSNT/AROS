@@ -6,6 +6,7 @@
 */
 
 #include "../../../../rom/entropy/entropy_chacha.c"
+#include "../../../../rom/entropy/entropy_stock.c"
 
 #include <string.h>
 
@@ -120,6 +121,105 @@ static void testNOCREDIT(void)
     CU_ASSERT(!a.eb_Seeded && a.eb_Bits == 0);
 }
 
+/* --- the stock ---------------------------------------------------------- */
+
+static int gathers;             /* times it was freshened */
+static int seedwith;            /* ...and a seed came with it, the next time */
+
+ULONG Entropy_GatherSoftware(struct EntropyBase *e, UBYTE *buffer, ULONG length)
+{
+    gathers++;
+    memset(buffer, (int)++e->eb_Sequence, 16);
+    return 16;
+}
+
+BOOL Entropy_CreditHardware(struct EntropyBase *e)
+{
+    UBYTE x[16];
+
+    if (!seedwith)
+        return FALSE;
+    seedwith = 0;
+    memset(x, 0x77, sizeof(x));
+    Entropy_Credit(e, x, sizeof(x), ENTROPY_SEED_BITS);
+    return TRUE;
+}
+
+/* Each byte is given once, wiped, and the stock made again when it is used up. */
+static void testSTOCK(void)
+{
+    static UBYTE got[ENTROPY_STOCKSZ], all[ENTROPY_STOCKSZ];
+    ULONG n;
+
+    fresh(&a);
+    gathers = 0;
+    seedwith = 0;
+    Entropy_FromStock(&a, got, 4);
+    CU_ASSERT(gathers == 1 && a.eb_Left == ENTROPY_STOCKSZ - 4);
+    CU_ASSERT(a.eb_Stock[0] == 0 && a.eb_Stock[1] == 0 && a.eb_Stock[2] == 0 && a.eb_Stock[3] == 0);
+    memcpy(all, a.eb_Stock, sizeof(all));
+    for (n = 4; n + 4 <= ENTROPY_STOCKSZ; n += 4) {
+        Entropy_FromStock(&a, got + n, 4);
+        CU_ASSERT(memcmp(got + n, all + n, 4) == 0);
+    }
+    CU_ASSERT(gathers == 1 && a.eb_Left == 0);
+    for (n = 0; n < ENTROPY_STOCKSZ && a.eb_Stock[n] == 0; n++)
+        ;
+    CU_ASSERT(n == ENTROPY_STOCKSZ);
+    Entropy_FromStock(&a, got, 4);
+    CU_ASSERT(gathers == 2 && a.eb_Left == ENTROPY_STOCKSZ - 4);
+    CU_ASSERT(memcmp(got, all, 4) != 0);
+    a.eb_Left = 3;                              /* not enough for 4: a new one */
+    Entropy_FromStock(&a, got, 4);
+    CU_ASSERT(gathers == 3 && a.eb_Left == ENTROPY_STOCKSZ - 4);
+}
+
+/* Nothing made before a seed is given after it. */
+static void testSTOCKSEED(void)
+{
+    UBYTE got[8], x[16];
+    ULONG n;
+
+    memset(x, 0x11, sizeof(x));
+    fresh(&a);
+    gathers = 0;
+    seedwith = 0;
+    Entropy_FromStock(&a, got, 8);
+    Entropy_Credit(&a, x, sizeof(x), ENTROPY_SEED_BITS - 1);
+    CU_ASSERT(a.eb_Left == ENTROPY_STOCKSZ - 8);        /* not a seed yet */
+    Entropy_Credit(&a, x, sizeof(x), 1);
+    CU_ASSERT(a.eb_Seeded && a.eb_Left == 0);
+    for (n = 0; n < ENTROPY_STOCKSZ && a.eb_Stock[n] == 0; n++)
+        ;
+    CU_ASSERT(n == ENTROPY_STOCKSZ);
+    Entropy_FromStock(&a, got, 8);
+    CU_ASSERT(gathers == 2);
+
+    /* A seed that comes while the stock is made: it is made after that, whole. */
+    fresh(&a);
+    gathers = 0;
+    seedwith = 1;
+    Entropy_FromStock(&a, got, 8);
+    CU_ASSERT(a.eb_Seeded && gathers == 1 && a.eb_Left == ENTROPY_STOCKSZ - 8);
+
+    /* A later seed, too. */
+    Entropy_Credit(&a, x, sizeof(x), ENTROPY_SEED_BITS);
+    CU_ASSERT(a.eb_Left == 0);
+}
+
+/* What is asked for fresh does not touch it. */
+static void testFRESH(void)
+{
+    UBYTE got[32];
+
+    fresh(&a);
+    gathers = 0;
+    seedwith = 0;
+    Entropy_FromStock(&a, got, 8);
+    Entropy_Fresh(&a, got, 32);
+    CU_ASSERT(gathers == 2 && a.eb_Left == ENTROPY_STOCKSZ - 8);
+}
+
 int main(void)
 {
     CU_pSuite p;
@@ -133,7 +233,10 @@ int main(void)
         !CU_add_test(p, "order counts", testORDER) ||
         !CU_add_test(p, "a seed goes in at once", testBATCH) ||
         !CU_add_test(p, "credit does not wrap", testLIMIT) ||
-        !CU_add_test(p, "no credit, no seed", testNOCREDIT))
+        !CU_add_test(p, "no credit, no seed", testNOCREDIT) ||
+        !CU_add_test(p, "the stock is given once", testSTOCK) ||
+        !CU_add_test(p, "no stock survives a seed", testSTOCKSEED) ||
+        !CU_add_test(p, "fresh bytes are not of the stock", testFRESH))
     {
         CU_cleanup_registry();
         return CU_get_error();
