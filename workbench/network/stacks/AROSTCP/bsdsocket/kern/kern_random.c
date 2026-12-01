@@ -10,10 +10,8 @@
  * identifications (RFC 7739), the IIDs of temporary addresses (RFC 8981).
  *
  * They come from the C runtime's arc4random_buf(), which draws on
- * entropy.resource (and has its own fallback where there is none). Each
- * call reaches GetEntropy(), which gathers and reseeds - too much for every
- * packet - so the bytes are drawn POOL at a time into a pool, handed out
- * from it and wiped.
+ * entropy.resource, which has a stock for small requests, and on its own
+ * fallback where there is none.
  */
 
 #include <conf.h>
@@ -27,34 +25,10 @@
 #include <kern/amiga_includes.h>
 #include <protos/kern/kern_random_protos.h>
 
-#define POOL    256
-
-static UBYTE pool[POOL];
-static int left;                        /* bytes not handed out, at the end of pool */
-
 void
 kern_random(void *buf, size_t len)
 {
-    UBYTE *p = buf;
-    spl_t s = splnet();
-
-    while(len > 0) {
-        size_t n;
-        UBYTE *from;
-
-        if(left == 0) {
-            arc4random_buf(pool, POOL);
-            left = POOL;
-        }
-        n = len < (size_t)left ? len : (size_t)left;
-        from = pool + POOL - left;
-        bcopy(from, p, n);
-        bzero(from, n);
-        left -= n;
-        p += n;
-        len -= n;
-    }
-    splx(s);
+    arc4random_buf(buf, len);
 }
 
 u_int32_t
