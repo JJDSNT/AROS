@@ -143,7 +143,7 @@ void testSEEDED(void)
     }
     else
     {
-        CU_ASSERT_EQUAL(r, ENTROPYERR_NOTSEEDED);
+        CU_ASSERT_TRUE(r == ENTROPYERR_NOTSEEDED || r == ENTROPYERR_NOSOURCE);
         CU_ASSERT_EQUAL(n, 0);
     }
     for (i = 32; i < sizeof(buf); i++)

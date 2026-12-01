@@ -38,8 +38,10 @@
     RESULT
         ENTROPYERR_OK        - all the bytes were written.
         ENTROPYERR_PARAM     - buffer is NULL.
-        ENTROPYERR_NOTSEEDED - not seeded (yet). Nothing was written. It may
-                               come later, or on this machine never.
+        ENTROPYERR_NOTSEEDED - not seeded yet. Nothing was written. There is a
+                               source, which may seed it later.
+        ENTROPYERR_NOSOURCE  - not seeded, and the system has no source that
+                               could. Nothing was written.
 
     NOTES
         Version 2 of the resource has it. OpenResource() takes no version:
@@ -67,7 +69,7 @@
 {
     AROS_LIBFUNC_INIT
 
-    LONG result = ENTROPYERR_NOTSEEDED;
+    LONG result;
 
     if (buffer == NULL)
         return ENTROPYERR_PARAM;
@@ -83,6 +85,8 @@
         Entropy_Deliver(EntropyBase, (UBYTE *)buffer, length);
         result = ENTROPYERR_OK;
     }
+    else
+        result = EntropyBase->eb_HWGather ? ENTROPYERR_NOTSEEDED : ENTROPYERR_NOSOURCE;
 
     ReleaseSemaphore(&EntropyBase->eb_Lock);
 

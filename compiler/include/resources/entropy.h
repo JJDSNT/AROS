@@ -42,5 +42,6 @@
 #define ENTROPYERR_OK           0       /* all the bytes were written        */
 #define ENTROPYERR_PARAM        (-1)    /* no buffer                         */
 #define ENTROPYERR_NOTSEEDED    (-2)    /* not seeded yet: none was written  */
+#define ENTROPYERR_NOSOURCE     (-3)    /* not seeded, and nothing that could seed it */
 
 #endif /* RESOURCES_ENTROPY_H */
