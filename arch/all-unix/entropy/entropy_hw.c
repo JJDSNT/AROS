@@ -63,7 +63,7 @@ static BOOL host_fill(struct EntropyBase *EntropyBase, UBYTE *buffer, ULONG leng
 }
 
 static ULONG unix_gather(struct EntropyBase *EntropyBase,
-                         UBYTE *buffer, ULONG length)
+                         UBYTE *buffer, ULONG length, ULONG *bits)
 {
     BOOL ok;
 
@@ -75,7 +75,11 @@ static ULONG unix_gather(struct EntropyBase *EntropyBase,
     AROS_HOST_BARRIER
     HostLib_Unlock();
 
-    return ok ? length : 0;
+    if (!ok)
+        return 0;
+
+    *bits = length * 8;         /* the host's generator, seeded */
+    return length;
 }
 
 void Entropy_HW_Init(struct EntropyBase *EntropyBase)
@@ -105,6 +109,5 @@ void Entropy_HW_Init(struct EntropyBase *EntropyBase)
     }
 
     EntropyBase->eb_HWGather = unix_gather;
-    EntropyBase->eb_HWBits   = 8;       /* the host's generator, seeded */
     EntropyBase->eb_Flags   |= EIF_HARDWARE;
 }
