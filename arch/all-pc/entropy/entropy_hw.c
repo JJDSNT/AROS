@@ -113,16 +113,17 @@ static int hw_word(int use_seed, xword *v)
 
 /* Installed hardware gather: fill up to length bytes, preferring RDSEED. */
 static ULONG x86_hw_gather(struct EntropyBase *EntropyBase,
-                           UBYTE *buffer, ULONG length)
+                           UBYTE *buffer, ULONG length, ULONG *bits)
 {
     IPTR  caps     = (IPTR)EntropyBase->eb_HWData;
     int   use_seed = (caps & X86ENT_RDSEED) != 0;
-    ULONG got = 0;
+    ULONG got = 0, seed = 0;
 
     while (got < length)
     {
         xword v;
         ULONG take, i;
+        int   seeded = use_seed;
 
         if (!hw_word(use_seed, &v))
         {
@@ -130,7 +131,7 @@ static ULONG x86_hw_gather(struct EntropyBase *EntropyBase,
                remainder from RDRAND rather than returning short. */
             if (use_seed && (caps & X86ENT_RDRAND) && hw_word(0, &v))
             {
-                /* fall through with v from RDRAND */
+                seeded = 0;     /* fall through with v from RDRAND */
             }
             else
                 break;
@@ -140,11 +141,17 @@ static ULONG x86_hw_gather(struct EntropyBase *EntropyBase,
         for (i = 0; i < take; i++)
             buffer[got + i] = (UBYTE)(v >> (i * 8));
         got += take;
+        if (seeded)
+            seed += take;
 
         v = 0;              /* do not leave raw hardware output on the stack */
         (void)v;
     }
 
+    /* RDSEED's words may be added up, as Intel says, and are still taken for
+       one bit in eight. RDRAND's are a generator's: 8 KB of it have, for
+       certain, words of two seeds, and Intel makes 128 bits of them. */
+    *bits = seed + (got - seed) / 64;
     return got;
 }
 
@@ -203,11 +210,6 @@ void Entropy_HW_Init(struct EntropyBase *EntropyBase)
        resource is told only that some hardware source is active. */
     EntropyBase->eb_HWData   = (APTR)caps;
     EntropyBase->eb_HWGather = x86_hw_gather;
-
-    /* One bit of the eight for either, so that a seed takes 256 bytes: RDRAND
-       is a generator of 128 bits' strength, reseeded now and then, and may
-       stand in for RDSEED when that stalls. */
-    EntropyBase->eb_HWBits   = 1;
     EntropyBase->eb_Flags   |= EIF_HARDWARE;
 
     D(bug("[entropy] hardware source active (flags 0x%08lx)\n",
