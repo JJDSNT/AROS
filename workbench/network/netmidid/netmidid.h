@@ -115,8 +115,6 @@ extern const struct netmidid_transport netmidid_midi2;
 
 uint64_t netmidid_now(void);
 uint64_t netmidid_elapsed(uint64_t now, uint64_t then);
-/* A value nobody can guess, for an SSRC or a token. */
-uint32_t netmidid_random(uint64_t now);
 /* An IPv4 address in its dotted form, to host order: 0, or -1. */
 int netmidid_ipv4(const char *text, uint32_t *address);
 

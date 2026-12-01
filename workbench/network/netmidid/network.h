@@ -48,9 +48,6 @@ int netmidi_network_receive(const struct netmidi_network_runtime *runtime,
                             int number, void *bytes, size_t capacity,
                             struct sockaddr_in *source,
                             socklen_t *source_length);
-/* Fills the buffer from the system's random source: entropy.resource on
- * AROS. Returns -1 when there is none or it gave less than was asked. */
-int netmidi_network_random(void *buffer, size_t length);
 /* Waits up to timeout_us for a datagram on any socket, or, on AROS, for
  * one of the signals of wake_signals (a mask) or Ctrl-C. */
 int netmidi_network_wait(const struct netmidi_network_runtime *runtime,

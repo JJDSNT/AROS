@@ -488,7 +488,7 @@ static void midi2_discovered(struct netmidid *d, void *self,
    between machines and stay the same on one. It is made once, of random
    bits, and kept in a file; the Linux build, which the tests run, has the
    one name always. */
-static void product_instance_id(char *id, uint64_t now)
+static void product_instance_id(char *id)
 {
     static const char *const path[2] = {"ENVARC:NetMIDI.id", "ENV:NetMIDI.id"};
     int which;
@@ -513,8 +513,8 @@ static void product_instance_id(char *id, uint64_t now)
             return;
     }
     snprintf(id, PRODUCT_ID_MAX + 1, "AROS-%08lx%08lx",
-             (unsigned long)netmidid_random(now),
-             (unsigned long)netmidid_random(now + 1));
+             (unsigned long)arc4random(),
+             (unsigned long)arc4random());
     for (which = 0; which < 2; ++which) {
         FILE *file = fopen(path[which], "w");
 
@@ -555,7 +555,7 @@ static int midi2_open(struct netmidid *d, void *self)
         fputs(TAG "cannot bind the Network MIDI 2.0 port\n", stderr);
         return -1;
     }
-    product_instance_id(rt->product_id, netmidid_now());
+    product_instance_id(rt->product_id);
     netmidi2_table_init(&rt->midi2, d->session_name, rt->product_id,
                         midi2_sink, rt);
     /* a peer may send its timestamps: they are used */

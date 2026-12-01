@@ -185,7 +185,7 @@ static void stream_begin(struct applemidi_runtime *rt, int index,
     stream->initiating = initiating;
     stream->last_invite = now;
     stream->last_activity = now;
-    stream->sequence = (uint16_t)netmidid_random(now);
+    stream->sequence = (uint16_t)arc4random();
     applemidi_clock_init(&stream->clock, initiating, now);
     rtpmidi_sysex_reset(&stream->sysex);
     netmidi_queue_reset(&stream->queue);
@@ -230,7 +230,7 @@ static int invite_configured(struct applemidi_runtime *rt, uint64_t now)
     struct applemidi_packet invite;
     int index = applemidi_peers_invite(&rt->peers, rt->configured_address,
                                        rt->configured_port,
-                                       netmidid_random(now),
+                                       arc4random(),
                                        (uint32_t)now, &invite);
     if (index < 0)
         return -1;
@@ -549,7 +549,7 @@ static void receive_packet(struct applemidi_runtime *rt, int data_port)
     }
     if (rt->peers.ssrc_collisions != collisions) {
         puts(TAG "peer has our SSRC");
-        if (applemidi_peers_renew(&rt->peers, netmidid_random(now)) == 0) {
+        if (applemidi_peers_renew(&rt->peers, arc4random()) == 0) {
             puts(TAG "taking another SSRC");
             if (rt->configured)
                 invite_configured(rt, now);
@@ -1031,7 +1031,6 @@ static int applemidi_open(struct netmidid *d, void *self)
 {
     struct applemidi_runtime *rt = self;
     const struct netmidi_applemidi_config *config = &d->config.applemidi;
-    uint64_t now;
     int index;
 
     /* the core gave it zeroed */
@@ -1061,8 +1060,7 @@ static int applemidi_open(struct netmidid *d, void *self)
                                config->port_name[index]) != 0)
             printf(TAG "applemidi port %d cannot be kept for \"%s\"\n",
                    index, config->port_name[index]);
-    now = netmidid_now();
-    if (applemidi_peers_init(&rt->peers, netmidid_random(now),
+    if (applemidi_peers_init(&rt->peers, arc4random(),
                         (const uint8_t *)d->session_name,
                         netmidi_text_length(d->session_name,
                             sizeof(d->session_name) - 1)) != 0)

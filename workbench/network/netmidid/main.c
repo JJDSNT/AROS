@@ -43,21 +43,6 @@ uint64_t netmidid_elapsed(uint64_t now, uint64_t then)
     return now >= then ? now - then : 0;
 }
 
-uint32_t netmidid_random(uint64_t now)
-{
-    uint32_t value;
-    if (netmidi_network_random(&value, sizeof(value)) != 0) {
-        static int told;
-        if (!told) {
-            puts(TAG "no random source; identifiers are weak");
-            srand((unsigned int)(now ^ (now >> 32)));
-            told = 1;
-        }
-        value = ((uint32_t)rand() << 16) ^ (uint32_t)rand();
-    }
-    return value;
-}
-
 int netmidid_ipv4(const char *text, uint32_t *address)
 {
     struct in_addr bytes;

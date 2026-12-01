@@ -13,21 +13,8 @@
 #include <exec/libraries.h>
 #include <exec/tasks.h>
 #include <proto/bsdsocket.h>
-#include <proto/entropy.h>
 #include <proto/exec.h>
-#include <resources/entropy.h>
 struct Library *SocketBase;
-struct Library *EntropyBase;
-
-int netmidi_network_random(void *buffer, size_t length)
-{
-    /* the base the call's inline uses; resources are not closed */
-    if (!EntropyBase)
-        EntropyBase = OpenResource((CONST_STRPTR)ENTROPYNAME);
-    if (!EntropyBase || !buffer)
-        return -1;
-    return GetEntropy(buffer, (ULONG)length) == (LONG)length ? 0 : -1;
-}
 
 void netmidi_network_close_socket(int fd)
 {
