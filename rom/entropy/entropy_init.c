@@ -29,6 +29,22 @@ BOOL Entropy_CreditHardware(struct EntropyBase *EntropyBase)
     return n != 0;
 }
 
+void Entropy_Deliver(struct EntropyBase *EntropyBase, UBYTE *out, ULONG len)
+{
+    UBYTE seed[128];
+    ULONG n;
+
+    /* Freshen the key from the always-available software collector... */
+    n = Entropy_GatherSoftware(EntropyBase, seed, sizeof(seed));
+    Entropy_CRNG_Reseed(EntropyBase, seed, n);
+    Entropy_Wipe(seed, sizeof(seed));
+
+    /* ...and from the hardware source, when one is installed. */
+    Entropy_CreditHardware(EntropyBase);
+
+    Entropy_CRNG_Generate(EntropyBase, out, len);
+}
+
 static int Entropy_Init(struct EntropyBase *EntropyBase)
 {
     UBYTE seed[128];
