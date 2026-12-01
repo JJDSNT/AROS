@@ -92,6 +92,9 @@
 			case MIDI_ErrFilter:
 				*where=(IPTR)midinode->mi_ErrFilter;
 				break;
+			case MIDI_SystemClock:
+				*where=(IPTR)((struct MyMidiNode *)midinode)->systemclock;
+				break;
 			case MIDI_ClientType:
 				*where=(IPTR)midinode->mi_ClientType;
 				break;

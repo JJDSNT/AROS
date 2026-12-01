@@ -5,6 +5,7 @@
 */
 
 
+#include <aros/atomic.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 
@@ -23,6 +24,8 @@ void Receiver_SetError(
 	struct MidiLink *midilink;
 	struct MyMidiNode *mymidinode;
 
+	driverdata->incluster->recverrors++;
+
 	ObtainSemaphoreShared(&driverdata->incluster->semaphore);
 
 		if(! (IsListEmpty(&driverdata->incluster->cluster.mcl_Receivers))){
@@ -32,7 +35,7 @@ void Receiver_SetError(
 				if(midilink->ml_Node.ln_Type!=NT_USER-MLTYPE_NTypes){
 					mymidinode=(struct MyMidiNode *)midilink->ml_MidiNode;
 					ObtainSemaphore(&mymidinode->receiversemaphore);
-						mymidinode->error |= errorcode;
+						SetMidiError(mymidinode,errorcode);
 					ReleaseSemaphore(&mymidinode->receiversemaphore);
 				}
 				midilink=(struct MidiLink *)midilink->ml_Node.ln_Succ;
@@ -52,6 +55,10 @@ void Receiver_SysExSuperTreat(
 ){
 	struct MidiLink *midilink;
 	struct MyMidiNode *mymidinode;
+
+	if(driverdata->EndpointBackend!=NULL){
+		DeliverDriverEndpointSysEx(driverdata,data);
+	}
 
 	ObtainSemaphoreShared(&driverdata->incluster->semaphore);
 
@@ -81,6 +88,12 @@ void Receiver_SuperTreat2(
 	struct MyMidiNode *mymidinode;
 	ULONG msg;
 
+	/* Only a driver's port has endpoint sessions, not ParseMidi()'s
+	   parser. */
+	if(driverdata->EndpointBackend!=NULL){
+		DeliverDriverEndpointMidi(driverdata,msg2);
+	}
+
 	ObtainSemaphoreShared(&driverdata->incluster->semaphore);
 
 		if(! (IsListEmpty(&driverdata->incluster->cluster.mcl_Receivers))){
@@ -101,7 +114,7 @@ void Receiver_SuperTreat2(
 						PutMidi2Link(
 							midilink,
 							msg2,
-							*mymidinode->midinode.mi_TimeStamp
+							NodeTimeStamp(mymidinode)
 						);
 					ReleaseSemaphore(&mymidinode->receiversemaphore);
 				}
@@ -441,7 +454,7 @@ void Receiver_first(
 		(*driverdata->Input_Treat)(driverdata,input);
 	}
 
-	driverdata->unpicked--;
+	AROS_ATOMIC_DEC(driverdata->unpicked);
 }
 
 
@@ -460,12 +473,21 @@ SAVEDS void ASM Receiver(
 	REG(a2) struct DriverData *driverdata
 #endif
 ){
+	/* A full ring loses what comes in, not what is waiting to be read.
+	   The receiver process reports it. */
+	if(driverdata->unpicked>=RECEIVERPROCBUFFERSIZE-1){
+		driverdata->re_overflow=TRUE;
+		Signal(&driverdata->ReceiverProc->pr_Task,1L<<driverdata->ReceiverSig);
+		return;
+	}
 	*driverdata->re_write=input;
 	driverdata->re_write++;
 	if(driverdata->re_write==driverdata->re_end){
 		driverdata->re_write=driverdata->re_start;
 	}
-	driverdata->unpicked++;
+	/* The driver counts up from an interrupt or another task while the
+	   receiver process counts down. */
+	AROS_ATOMIC_INC(driverdata->unpicked);
 	Signal(&driverdata->ReceiverProc->pr_Task,1L<<driverdata->ReceiverSig);
 
 }

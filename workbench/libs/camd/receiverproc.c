@@ -22,12 +22,19 @@ SAVEDS void ReceiverFunc(void){
 		driverdata->isReceiverProcessAlive=2;
 		return;
 	}
+	driverdata->EndpointOutputSig=AllocSignal(-1);
+	if(driverdata->EndpointOutputSig==-1){
+		FreeSignal(driverdata->ReceiverSig);
+		driverdata->isReceiverProcessAlive=2;
+		return;
+	}
 
 	driverdata->isReceiverProcessAlive=1;
 
 	for(;;){
 		sig=Wait(
 			1L<<driverdata->ReceiverSig |
+			1L<<driverdata->EndpointOutputSig |
 			SIGBREAKF_CTRL_C
 		);
 
@@ -35,10 +42,28 @@ SAVEDS void ReceiverFunc(void){
 			while(driverdata->unpicked>0){
 				Receiver_first(driverdata);
 			}
+			/* Bytes were lost: tell the port's receivers, give up a
+			   SysEx message that is being collected, and look for a
+			   status byte again. */
+			if(driverdata->re_overflow){
+				driverdata->re_overflow=FALSE;
+				Receiver_SetError(driverdata,CMEF_RecvOverflow);
+				if(driverdata->EndpointBackend!=NULL){
+					DeliverDriverEndpointSysEx(driverdata,0xff);
+					driverdata->EndpointInputDropped++;
+				}
+				driverdata->Input_Treat=Receiver_init;
+			}
+		}
+		if(sig&1L<<driverdata->EndpointOutputSig){
+			camd_native_worker_fanout_wake_all(
+				driverdata->EndpointOutputFanout,NULL);
 		}
 		if(sig&SIGBREAKF_CTRL_C) break;
 	}
 
+	FreeSignal(driverdata->EndpointOutputSig);
+	driverdata->EndpointOutputSig=-1;
 	FreeSignal(driverdata->ReceiverSig);
 
 	driverdata->isReceiverProcessAlive=0;

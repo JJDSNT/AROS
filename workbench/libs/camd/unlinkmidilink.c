@@ -37,6 +37,8 @@ void UnlinkMidiLink(
 		if(type==NT_USER-MLTYPE_Receiver){
 			ReleaseSemaphore(&mycluster->semaphore);
 		}
+		UpdateClusterComment(cluster);
+		ClusterParticipantsChanged(cluster,midilink->ml_MidiNode,CamdBase);
 		LinkHasBeenRemovedFromCluster(cluster,CamdBase);
 	}
 

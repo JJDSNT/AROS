@@ -47,7 +47,7 @@
 
 		- Warning! If another task have locked Camd and is waiting
 		  for you to finish, there will be a deadlock if you try
-		  to change priority or change/set cluster.
+		  to change priority or comment, or change/set cluster.
 
     EXAMPLE
 
@@ -90,9 +90,14 @@
 				midilink->ml_UserData=(void *)tag->ti_Data;
 				break;
 			case MLINK_Comment:
-                          // Not implemented because it's not used.
-                          // if(midilink
-                          break;
+				midilink->ml_ClusterComment=(char *)tag->ti_Data;
+				mycluster=(struct MyMidiCluster *)midilink->ml_Location;
+				if(mycluster!=NULL){
+					ObtainSemaphore(CB(CamdBase)->CLSemaphore);
+					UpdateClusterComment(&mycluster->cluster);
+					ReleaseSemaphore(CB(CamdBase)->CLSemaphore);
+				}
+				break;
 			case MLINK_PortID:
 				midilink->ml_PortID=tag->ti_Data;
 				break;
@@ -114,6 +119,7 @@
 						}else{
 							Enqueue(&midilink->ml_Location->mcl_Senders,&midilink->ml_Node);
 						}
+						UpdateClusterComment(midilink->ml_Location);
 					if(type==NT_USER-MLTYPE_Receiver){
 						ReleaseSemaphore(&mycluster->semaphore);
 					}
@@ -144,6 +150,13 @@
 			default:
 				break;
 		}
+	}
+
+	if(FindTagItem(MLINK_Private,tags)!=NULL && midilink->ml_Location!=NULL){
+		/* mcl_PublicParticipants counts the links that are not private. */
+		ObtainSemaphore(CB(CamdBase)->CLSemaphore);
+		ClusterParticipantsChanged(midilink->ml_Location,midilink->ml_MidiNode,CamdBase);
+		ReleaseSemaphore(CB(CamdBase)->CLSemaphore);
 	}
 
 	if(ret!=FALSE){

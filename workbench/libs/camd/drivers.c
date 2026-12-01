@@ -71,6 +71,77 @@ void CloseDriver(struct DriverData *driverdata,struct CamdBase *CamdBase){
 	EndReceiverProc(driverdata,CamdBase);
 }
 
+BOOL DriverPortInUse(struct DriverData *driverdata){
+	return camd_legacy_port_refs_in_use(&driverdata->openrefs) ? TRUE : FALSE;
+}
+
+/* CLSemaphore must be held exclusively. */
+BOOL SetDriverLegacyUse(
+	struct DriverData *driverdata,
+	ULONG direction,
+	BOOL present,
+	ULONG *ErrorCode,
+	struct CamdBase *CamdBase
+){
+	enum CAMDLegacyPortTransition transition;
+	enum CAMDLegacyPortRefResult result;
+
+	result=camd_legacy_port_refs_set_legacy(
+		&driverdata->openrefs,direction,present,&transition);
+	if(result!=CAMD_LEGACY_PORT_REF_OK) return FALSE;
+	if(transition==CAMD_LEGACY_PORT_TRANSITION_OPEN){
+		if(OpenDriver(driverdata,ErrorCode,CamdBase)==FALSE){
+			/* OpenDriver already unwound its partial receiver process. */
+			camd_legacy_port_refs_set_legacy(
+				&driverdata->openrefs,direction,FALSE,&transition);
+			return FALSE;
+		}
+	}else if(transition==CAMD_LEGACY_PORT_TRANSITION_CLOSE){
+		CloseDriver(driverdata,CamdBase);
+	}
+	return TRUE;
+}
+
+/* CLSemaphore must be held exclusively. */
+enum CAMDProviderResult AcquireDriverEndpointPort(
+	struct DriverData *driverdata,
+	ULONG direction,
+	struct CamdBase *CamdBase
+){
+	enum CAMDLegacyPortTransition transition;
+	enum CAMDLegacyPortRefResult result;
+
+	result=camd_legacy_port_refs_acquire_endpoint(
+		&driverdata->openrefs,direction,&transition);
+	if(result==CAMD_LEGACY_PORT_REF_OVERFLOW) return CAMD_PROVIDER_STATE;
+	if(result!=CAMD_LEGACY_PORT_REF_OK) return CAMD_PROVIDER_INVALID;
+	if(transition==CAMD_LEGACY_PORT_TRANSITION_OPEN &&
+	   OpenDriver(driverdata,NULL,CamdBase)==FALSE){
+		camd_legacy_port_refs_release_endpoint(
+			&driverdata->openrefs,direction,&transition);
+		return CAMD_PROVIDER_CALLBACK_FAILED;
+	}
+	return CAMD_PROVIDER_OK;
+}
+
+/* CLSemaphore must be held exclusively. */
+enum CAMDProviderResult ReleaseDriverEndpointPort(
+	struct DriverData *driverdata,
+	ULONG direction,
+	struct CamdBase *CamdBase
+){
+	enum CAMDLegacyPortTransition transition;
+	enum CAMDLegacyPortRefResult result;
+
+	result=camd_legacy_port_refs_release_endpoint(
+		&driverdata->openrefs,direction,&transition);
+	if(result==CAMD_LEGACY_PORT_REF_STATE) return CAMD_PROVIDER_STATE;
+	if(result!=CAMD_LEGACY_PORT_REF_OK) return CAMD_PROVIDER_INVALID;
+	if(transition==CAMD_LEGACY_PORT_TRANSITION_CLOSE)
+		CloseDriver(driverdata,CamdBase);
+	return CAMD_PROVIDER_OK;
+}
+
 BOOL AllocDriverData(
 	struct Drivers *driver,
 	struct MidiDeviceData *mididevicedata,
@@ -80,9 +151,6 @@ BOOL AllocDriverData(
 	LONG lokke;
 
 	struct DriverData *driverdata;
-
-	struct MidiCluster *cluster;
-	char nametemp[256];
 
 	nports=driver->numports;
 
@@ -122,7 +190,7 @@ BOOL AllocDriverData(
 		}
 		driverdata->buffercurrsend_rt=driverdata->buffer_rt;
 		driverdata->buffercurr_rt=driverdata->buffer_rt;
-		driverdata->bufferend=driverdata->buffer+OUTBUFFERSIZE_RT;
+		driverdata->bufferend_rt=driverdata->buffer_rt+OUTBUFFERSIZE_RT;
 
 
 		driverdata->status=0;
@@ -139,32 +207,158 @@ BOOL AllocDriverData(
 		driverdata->re_read=driverdata->re_start;
 
 
-		mysprintf(CamdBase,nametemp,"%s.in.%ld",mididevicedata->Name,lokke);
-		if((cluster=NewCluster(nametemp,CamdBase))==FALSE){
-			return FALSE;
-		}
-		driverdata->incluster=(struct MyMidiCluster *)cluster;
-
-		mysprintf(CamdBase,nametemp,"%s.out.%ld",mididevicedata->Name,lokke);
-		if((cluster=NewCluster(nametemp,CamdBase))==FALSE){
-			return FALSE;
-		}
-		driverdata->outcluster=(struct MyMidiCluster *)cluster;
-
 		InitSemaphore(&driverdata->sendsemaphore);
 		InitSemaphore(&driverdata->sysexsemaphore);
 
-		driverdata->isOutOpen=FALSE;
-		driverdata->isInOpen=FALSE;
-	}
-
-	for(lokke=0;lokke<nports;lokke++){
-		driverdata=driver->driverdatas[lokke];
-		AddClusterSender(&driverdata->incluster->cluster,&driverdata->innode,NULL,CamdBase);
-		AddClusterReceiver(&driverdata->outcluster->cluster,&driverdata->outnode,NULL,CamdBase);
+		camd_legacy_port_refs_init(&driverdata->openrefs);
+		if(camd_native_worker_fanout_create(
+			ENDPOINT_OUTPUT_SESSIONS,&driverdata->EndpointOutputFanout)!=
+		   CAMD_NATIVE_WORKER_FANOUT_OK){
+			return FALSE;
+		}
+		driverdata->EndpointOutputSig=-1;
 	}
 
 	return TRUE;
+}
+
+
+/*
+	Finds the cluster called name, or creates it.
+	CLSemaphore must be exclusive obtained.
+*/
+static struct MyMidiCluster *GetDriverCluster(char *name,struct CamdBase *CamdBase){
+	struct MidiCluster *cluster;
+
+	cluster=(struct MidiCluster *)FindName(&CB(CamdBase)->midiclusters,name);
+	if(cluster==NULL){
+		cluster=NewCluster(name,CamdBase);
+	}
+	return (struct MyMidiCluster *)cluster;
+}
+
+
+/*
+	Removes a port's nodes from its clusters, closes the port, and removes
+	the clusters no client is linked to any more. A client's link stays in
+	its cluster and waits there, as it would for any other cluster.
+	CLSemaphore must be exclusive obtained.
+*/
+static void DetachPort(struct DriverData *driverdata,struct CamdBase *CamdBase){
+	struct MyMidiCluster *incluster=driverdata->incluster;
+	struct MyMidiCluster *outcluster=driverdata->outcluster;
+
+	SetDriverLegacyUse(driverdata,CAMD_PROVIDER_DIRECTION_INPUT,FALSE,NULL,CamdBase);
+	SetDriverLegacyUse(driverdata,CAMD_PROVIDER_DIRECTION_OUTPUT,FALSE,NULL,CamdBase);
+
+	if(incluster!=NULL){
+		Remove(&driverdata->innode);
+		ClusterParticipantsChanged(&incluster->cluster,NULL,CamdBase);
+		if(IsListEmpty(&incluster->cluster.mcl_Receivers) &&
+		   IsListEmpty(&incluster->cluster.mcl_Senders)){
+			RemoveCluster(&incluster->cluster,CamdBase);
+		}
+	}
+	if(outcluster!=NULL){
+		ObtainSemaphore(&outcluster->semaphore);
+		Remove(&driverdata->outnode);
+		ReleaseSemaphore(&outcluster->semaphore);
+		ClusterParticipantsChanged(&outcluster->cluster,NULL,CamdBase);
+		if(IsListEmpty(&outcluster->cluster.mcl_Receivers) &&
+		   IsListEmpty(&outcluster->cluster.mcl_Senders)){
+			RemoveCluster(&outcluster->cluster,CamdBase);
+		}
+	}
+
+	driverdata->incluster=NULL;
+	driverdata->outcluster=NULL;
+	driverdata->isAttached=FALSE;
+}
+
+
+/*
+	Puts the driver's ports in their <name>.in.<n> and <name>.out.<n>
+	clusters. A driver loaded by RethinkCAMD() can find a cluster of that
+	name already there, made by a client that linked to it before the
+	driver was installed. The port joins that cluster, and is opened at
+	once if a client is linked to it: such a client does not link again.
+	CLSemaphore must be exclusive obtained.
+*/
+BOOL AttachDriverData(
+	struct Drivers *driver,
+	struct CamdBase *CamdBase
+){
+	struct DriverData *driverdata;
+	char nametemp[256];
+	ULONG lokke;
+
+	for(lokke=0;lokke<driver->numports;lokke++){
+		driverdata=driver->driverdatas[lokke];
+
+		mysprintf(CamdBase,nametemp,"%s.in.%ld",driver->mididevicedata->Name,lokke);
+		driverdata->incluster=GetDriverCluster(nametemp,CamdBase);
+		if(driverdata->incluster==NULL){
+			DetachDriverData(driver,CamdBase);
+			return FALSE;
+		}
+		AddClusterSender(&driverdata->incluster->cluster,&driverdata->innode,NULL,CamdBase);
+
+		mysprintf(CamdBase,nametemp,"%s.out.%ld",driver->mididevicedata->Name,lokke);
+		driverdata->outcluster=GetDriverCluster(nametemp,CamdBase);
+		if(driverdata->outcluster==NULL){
+			DetachPort(driverdata,CamdBase);
+			DetachDriverData(driver,CamdBase);
+			return FALSE;
+		}
+		AddClusterReceiver(&driverdata->outcluster->cluster,&driverdata->outnode,NULL,CamdBase);
+
+		driverdata->isAttached=TRUE;
+	}
+
+	for(lokke=0;lokke<driver->numports;lokke++){
+		driverdata=driver->driverdatas[lokke];
+
+		/* Receivers in the in cluster and senders in the out cluster can
+		   only be clients' links. If the port does not open now, they keep
+		   waiting, and the next link to the cluster tries again. */
+		if(IsListEmpty(&driverdata->incluster->cluster.mcl_Receivers)==FALSE){
+			if(SetDriverLegacyUse(driverdata,CAMD_PROVIDER_DIRECTION_INPUT,
+				TRUE,NULL,CamdBase)==FALSE){
+				D(bug("camd.library: %s port %ld did not open for its waiting links\n",
+				      driver->mididevicedata->Name,(long)lokke));
+			}
+		}
+		if(IsListEmpty(&driverdata->outcluster->cluster.mcl_Senders)==FALSE){
+			if(SetDriverLegacyUse(driverdata,CAMD_PROVIDER_DIRECTION_OUTPUT,
+				TRUE,NULL,CamdBase)==FALSE){
+				D(bug("camd.library: %s port %ld did not open for its waiting links\n",
+				      driver->mididevicedata->Name,(long)lokke));
+			}
+		}
+	}
+
+	return TRUE;
+}
+
+
+/*
+	CLSemaphore must be exclusive obtained, or CAMD be expunging.
+*/
+void DetachDriverData(
+	struct Drivers *driver,
+	struct CamdBase *CamdBase
+){
+	struct DriverData *driverdata;
+	ULONG lokke;
+
+	if(driver->driverdatas==NULL) return;
+
+	for(lokke=0;lokke<driver->numports;lokke++){
+		driverdata=driver->driverdatas[lokke];
+		if(driverdata!=NULL && driverdata->isAttached==TRUE){
+			DetachPort(driverdata,CamdBase);
+		}
+	}
 }
 
 
@@ -174,18 +368,23 @@ void FreeDriverData(struct Drivers *driver,
 	struct DriverData *driverdata;
 	ULONG lokke;
 
-	if(driver->driverdatas!=NULL){
-		for(lokke=0;lokke<driver->numports;lokke++){
-			driverdata=driver->driverdatas[lokke];
-			RemoveCluster(&driverdata->incluster->cluster,CamdBase);
-			RemoveCluster(&driverdata->outcluster->cluster,CamdBase);
-		}
-	}
+	/* Endpoint sessions refer to the DriverData, so it stays while any
+	   is left. */
+	if(UnpublishDriverEndpoints(driver,CamdBase)==FALSE) return;
+
+	DetachDriverData(driver,CamdBase);
 
 	if(driver->driverdatas!=NULL){
 		for(lokke=0;lokke<driver->numports;lokke++){
 			driverdata=driver->driverdatas[lokke];
 			if(driverdata!=NULL){
+				if(driverdata->EndpointSysEx!=NULL){
+					FreeVec(driverdata->EndpointSysEx);
+				}
+				if(driverdata->EndpointOutputFanout!=NULL){
+					camd_native_worker_fanout_destroy(
+						driverdata->EndpointOutputFanout);
+				}
 				if(driverdata->buffer!=NULL){
 					FreeVec(driverdata->buffer);
 				}
@@ -195,9 +394,11 @@ void FreeDriverData(struct Drivers *driver,
 				if(driverdata->re_start!=NULL){
 					FreeVec(driverdata->re_start);
 				}
+				FreeMem(driverdata,sizeof(struct DriverData));
 			}
 		}
 		FreeMem(driver->driverdatas,sizeof(struct DriverData *)*driver->numports);
+		driver->driverdatas=NULL;
 	}
 }
 
@@ -237,6 +438,14 @@ void LoadDriver(char *name,
 
 	if(mididevicedata==NULL) return;
 
+	/* A published endpoint of that name has the clusters the driver's
+	   ports would join. */
+	if(AppEndpointNamed(mididevicedata->Name,CamdBase)){
+		D(bug("camd.library: %s is a published endpoint's name; driver not loaded\n",mididevicedata->Name));
+		CloseMidiDevice(mididevicedata);
+		return;
+	}
+
 	if((mididevicedata->Flags&1)==0){
 #ifdef __AROS__
 		D(bug("%s: mididevicedata->Flags&1==0 is not not supported for AROS!\n",name));
@@ -257,21 +466,36 @@ void LoadDriver(char *name,
 
 	//D(bug("%s %s %u %u\n", mididevicedata->Name, mididevicedata->IDString, mididevicedata->NPorts,mididevicedata->Flags));
 
+	ObtainSemaphoreShared(CB(CamdBase)->CLSemaphore);
 	driver=FindPrevDriverForMidiDeviceData(mididevicedata,CamdBase);
 	if(driver==NULL){
 		driver=CB(CamdBase)->drivers;
 	}else{
 		driver=driver->next;
 	}
+	ReleaseSemaphore(CB(CamdBase)->CLSemaphore);
 
 	driver->numports=mididevicedata->NPorts;
 
-	if(AllocDriverData(driver,mididevicedata,CamdBase)==FALSE){
-		FreeDriverData(driver,CamdBase);
-		CloseMidiDevice(mididevicedata);
-		return;
+	/* Clients may be walking or changing the clusters while RethinkCAMD()
+	   loads a driver, so the ports join them under the lock. */
+	if(AllocDriverData(driver,mididevicedata,CamdBase)==TRUE){
+		BOOL attached;
+
+		ObtainSemaphore(CB(CamdBase)->CLSemaphore);
+		attached=AttachDriverData(driver,CamdBase);
+		ReleaseSemaphore(CB(CamdBase)->CLSemaphore);
+		if(attached==TRUE){
+			PublishDriverEndpoints(driver,name,CamdBase);
+			return;
+		}
 	}
 
+	FreeDriverData(driver,CamdBase);
+#ifndef __amigaos4__
+	if(mididevicedata->Expunge!=NULL) (*mididevicedata->Expunge)();
+#endif
+	CloseMidiDevice(mididevicedata);
 }
 
 

@@ -11,6 +11,10 @@
 
 #include "camd_intern.h"
 
+void SetMidiError(struct MyMidiNode *mymidinode,ULONG errorcode){
+	mymidinode->error|=errorcode&~mymidinode->midinode.mi_ErrFilter;
+}
+
 
 void PutMidi2Link(
 	struct MidiLink *midilink,
@@ -23,6 +27,7 @@ void PutMidi2Link(
 	struct MyMidiNode *mymidinode=(struct MyMidiNode *)midilink->ml_MidiNode;
 
 	if(mymidinode->error&CMEF_BufferFull){
+		((struct MyMidiCluster *)midilink->ml_Location)->overflows++;
 		return;
 	}
 
@@ -142,7 +147,8 @@ outofhere:
 		}
 
 		if(mymidinode->unpicked+1==mymidinode->midinode.mi_MsgQueueSize-1){
-			mymidinode->error |= CMEF_BufferFull;
+			SetMidiError(mymidinode,CMEF_BufferFull);
+			((struct MyMidiCluster *)midilink->ml_Location)->overflows++;
 			return;
 		}
 

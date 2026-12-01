@@ -17,6 +17,7 @@ struct SignalSemaphore camdwaitsemaphore={{0}};
 struct SignalSemaphore camdwaitsemaphore2={{0}};
 
 struct Task *camdwaittask;
+struct Task *camdwaitcaller;	// under camdwaitsemaphore2
 ULONG camdwaitsig;
 ULONG camdwaitsig2;
 
@@ -85,8 +86,6 @@ SAVEDS void CamdTimerProc(void){
 		return;
 	}
 
-	ObtainSemaphore(&camdwaitsemaphore);
-
 	camdwaittask=FindTask(0L);
 
 	camdwaitprocstatus=1;
@@ -98,22 +97,16 @@ SAVEDS void CamdTimerProc(void){
 		);
 		if(sig&SIGBREAKF_CTRL_C) break;
 
-		if(sig & 1L<<camdwaitsig){				// Someone wants to obtain the semaphore?
+		if(sig & 1L<<camdwaitsig){				// Someone wants to wait a little.
 			TimerIO->tr_node.io_Command=TR_ADDREQUEST;
 			TimerIO->tr_time.tv_secs=0;
 			TimerIO->tr_time.tv_micro=10;
-			DoIO((struct IORequest *)TimerIO);	// ..Better let them wait.
+			DoIO((struct IORequest *)TimerIO);
 
-			ReleaseSemaphore(&camdwaitsemaphore);		// Well, okey then.
-
-			Wait(1L<<camdwaitsig2);					// Finished soon?
-
-			ObtainSemaphore(&camdwaitsemaphore);		// But I want it back!
+			Signal(camdwaitcaller,SIGF_SINGLE);	// That was it.
 		}
 
 	}
-
-	ReleaseSemaphore(&camdwaitsemaphore);
 
 	FreeSignal(1L<<camdwaitsig2);
 	FreeSignal(1L<<camdwaitsig);
@@ -182,10 +175,14 @@ void CamdWait(void){
 
 		iswaiting=TRUE;
 
-		Signal(camdwaittask,1L<<camdwaitsig);		// Give me the semaphore!
-		ObtainSemaphore(&camdwaitsemaphore);			// This should take some time.
-			Signal(camdwaittask,1L<<camdwaitsig2);	// Okey, I've got it.
-		ReleaseSemaphore(&camdwaitsemaphore);		// You're welcome.
+		/* A real wait for the timer process's answer. The caller used to
+		   take a semaphore the process gave up for the occasion, which
+		   only waited when the process had run since the last call: a
+		   caller holding Forbid() waited once and then spun. */
+		camdwaitcaller=FindTask(0L);
+		SetSignal(0,SIGF_SINGLE);
+		Signal(camdwaittask,1L<<camdwaitsig);
+		Wait(SIGF_SINGLE);
 
 		iswaiting=FALSE;
 

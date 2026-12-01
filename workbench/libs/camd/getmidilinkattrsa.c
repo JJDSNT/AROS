@@ -75,7 +75,12 @@
 				*where=(IPTR)midilink->ml_UserData;
 				break;
 			case MLINK_Comment:
-				ret--;
+				if(midilink->ml_Location!=NULL){
+					struct MyMidiCluster *mycluster=(struct MyMidiCluster *)midilink->ml_Location;
+					*where=(IPTR)(mycluster->comment[0]!=0 ? mycluster->comment : NULL);
+				}else{
+					*where=(IPTR)midilink->ml_ClusterComment;
+				}
 				break;
 			case MLINK_PortID:
 				*where=(IPTR)midilink->ml_PortID;
