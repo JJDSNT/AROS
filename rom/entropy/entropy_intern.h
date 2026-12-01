@@ -79,6 +79,10 @@ void Entropy_Credit(struct EntropyBase *EntropyBase,
    FALSE if it brought nothing. */
 BOOL Entropy_CreditHardware(struct EntropyBase *EntropyBase);
 
+/* Freshen the key from all sources, then produce len bytes. The caller holds
+   eb_Lock. */
+void Entropy_Deliver(struct EntropyBase *EntropyBase, UBYTE *out, ULONG len);
+
 /* Produce len bytes of CSPRNG output into out, advancing (and erasing) the
    key as it goes so past output cannot be recomputed from the new state. */
 void Entropy_CRNG_Generate(struct EntropyBase *EntropyBase,
