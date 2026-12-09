@@ -207,7 +207,7 @@ LONG ALSA_Read(APTR handle, APTR buffer, ULONG frames)
 
 LONG ALSA_RecoverCapture(APTR handle, LONG error)
 {
-    if (error == -EAGAIN || error == -EINTR)
+    if (ALSA_Retryable(error))
         return ALSA_CAPTURE_RETRY;
     if (error == -ESTRPIPE) {
         int rc = ALSACALL(snd_pcm_resume, handle);
@@ -264,6 +264,11 @@ LONG ALSA_Write(APTR handle, APTR buffer, ULONG size)
 VOID ALSA_Prepare(APTR handle)
 {
     ALSACALL(snd_pcm_prepare, handle);
+}
+
+BOOL ALSA_Retryable(LONG error)
+{
+    return error == -EAGAIN || error == -EINTR;
 }
 
 LONG ALSA_Avail(APTR handle)

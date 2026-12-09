@@ -92,18 +92,21 @@ Slave(struct ExecBase *SysBase)
         Signal((struct Task *) dd->mastertask,
                1L << dd->mastersignal);
 
+        const ULONG stop = SIGBREAKF_CTRL_C | (1UL << dd->slavesignal);
         running = TRUE;
 
         while(running) {
             signals = SetSignal(0L, 0L);
 
-            if(signals & (SIGBREAKF_CTRL_C | (1L << dd->slavesignal))) {
+            if (signals & stop) {
                 running = FALSE;
             } else {
                 LONG framesfree = 0;
                 LONG readcycles = 0;
 
-                while(TRUE) {
+                while (TRUE) {
+                    if (SetSignal(0, 0) & stop)
+                        goto playback_done;
                     framesfree = ALSA_Avail(dd->alsahandle);
                     if(framesfree == ALSA_XRUN) {
                         D(bug("[Alsa] ALSA_Avail() == XRUN\n"));
@@ -111,6 +114,8 @@ Slave(struct ExecBase *SysBase)
                         framesfree = ALSA_Avail(dd->alsahandle);
                     }
 
+                    if (framesfree < 0 && !ALSA_Retryable(framesfree))
+                        goto playback_error;
                     if(framesfree >= 64) {
                         readcycles++;
                         if(framesfree >= AudioCtrl->ahiac_BuffSamples)
@@ -122,8 +127,10 @@ Slave(struct ExecBase *SysBase)
                 }
 
                 /* Loop until alsa buffer is filled */
-                while(framesfree > 0) {
+                while (framesfree > 0) {
                     LONG written;
+                    if (SetSignal(0, 0) & stop)
+                        goto playback_done;
 
                     if(framesready == 0) {
                         if(readcycles == 0)
@@ -155,6 +162,12 @@ Slave(struct ExecBase *SysBase)
                                              framesfree));
                     }
 
+                    if (written <= 0) {
+                        if (written < 0 && !ALSA_Retryable(written))
+                            goto playback_error;
+                        SmallDelay(SysBase);
+                        break;
+                    }
                     framesready -= written;
                     framesfree  -= written;
                     framesptr += written * 4;
@@ -163,8 +176,16 @@ Slave(struct ExecBase *SysBase)
                 }
             }
         }
+        goto playback_done;
+
+playback_error:
+        ALSA_DropAndClose(dd->alsahandle);
+        dd->alsahandle = NULL;
+        /* The controller still owns the buffers and stop handshake. */
+        Wait(stop);
     }
 
+playback_done:
     FreeSignal(dd->slavesignal);
     dd->slavesignal = -1;
 
