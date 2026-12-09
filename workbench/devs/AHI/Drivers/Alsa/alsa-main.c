@@ -145,7 +145,7 @@ _AHIsub_AllocAudio(struct TagItem         *taglist,
 
     D(bug("[Alsa]: AllocAudio completed\n"));
 
-    return (AHISF_KNOWSTEREO | AHISF_MIXING | AHISF_TIMING);
+    return (AHISF_KNOWSTEREO | AHISF_MIXING | AHISF_TIMING | AHISF_CANRECORD);
 }
 
 
@@ -420,7 +420,19 @@ _AHIsub_GetAttr(ULONG                   attribute,
         return (IPTR) LibIDString;
 
     case AHIDB_Record:
-        return FALSE;
+    case AHIDB_FullDuplex:
+        /* This is a driver capability. Configured PCMs are checked on start. */
+        return TRUE;
+
+    case AHIDB_MaxRecordSamples:
+        return AudioCtrl && AudioCtrl->ahiac_MixFreq ?
+               AudioCtrl->ahiac_MixFreq / 50 : frequencies[FREQUENCIES - 1] / 50;
+
+    case AHIDB_Inputs:
+        return 1;
+
+    case AHIDB_Input:
+        return argument == 0 ? (IPTR)"ALSA default input" : def;
 
     case AHIDB_Realtime:
         return TRUE;
@@ -459,6 +471,12 @@ _AHIsub_HardwareControl(ULONG                   attribute,
     struct AlsaBase *AlsaBase = (struct AlsaBase *) AHIsubBase;
 
     switch(attribute) {
+    case AHIC_Input:
+        return argument == 0;
+
+    case AHIC_Input_Query:
+        return 0;
+
     case AHIC_OutputVolume:
         /* Do not modify host volume from AROS side. Volume value from preferences
          * will be different than current hosts and will cause unwanted volume
