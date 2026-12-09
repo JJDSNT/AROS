@@ -21,6 +21,15 @@
 void
 SlaveEntry(void);
 
+void
+CaptureEntry(void);
+
+#ifdef PROCGW
+PROCGW(static, void, captureentry, CaptureEntry);
+#else
+#define captureentry CaptureEntry
+#endif
+
 #ifdef PROCGW
 PROCGW(static, void,  slaveentry, SlaveEntry);
 #else
@@ -200,6 +209,13 @@ _AHIsub_Start(ULONG                   flags,
 {
     struct AlsaBase *AlsaBase = (struct AlsaBase *) AHIsubBase;
 
+    /* Capture-only probe. Keep duplex and recording advertisement for
+     * qualification of direction changes and ahi.device reads. */
+    if ((flags & AHISF_RECORD) && ((flags & AHISF_PLAY) || dd->slavetask))
+        return AHIE_UNKNOWN;
+    if ((flags & AHISF_PLAY) && dd->capturetask)
+        return AHIE_UNKNOWN;
+
     AHIsub_Stop(flags, AudioCtrl);
 
     if(flags & AHISF_PLAY) {
@@ -235,8 +251,41 @@ _AHIsub_Start(ULONG                   flags,
         }
     }
 
-    if(flags & AHISF_RECORD) {
-        return AHIE_UNKNOWN;
+    if (flags & AHISF_RECORD) {
+        const ULONG rate = AudioCtrl->ahiac_MixFreq;
+        struct AlsaCaptureParams params = {rate, 2, rate / 50, rate / 10};
+        struct TagItem proctags[] = {
+            { NP_Entry, (IPTR)&captureentry },
+            { NP_Name, (IPTR)"AHI ALSA Capture" },
+            { TAG_DONE, 0 }
+        };
+        LONG error = ALSA_OpenCapture(&dd->capturehandle, &params);
+        if (error < 0)
+            return AHIE_UNKNOWN;
+        if (params.rate != rate) {
+            ALSA_DropAndClose(dd->capturehandle);
+            dd->capturehandle = NULL;
+            return AHIE_UNKNOWN;
+        }
+
+        dd->captureframes = rate / 50;
+        dd->capturestop = FALSE;
+        dd->capturebuffers = AllocVec(dd->captureframes * 4 * sizeof(WORD),
+                                     MEMF_PUBLIC);
+        dd->capturesignal = AllocSignal(-1);
+        if (dd->capturebuffers && dd->capturesignal != -1)
+            dd->capturetask = CreateNewProc(proctags);
+        if (!dd->capturetask) {
+            ALSA_DropAndClose(dd->capturehandle);
+            dd->capturehandle = NULL;
+            FreeVec(dd->capturebuffers);
+            dd->capturebuffers = NULL;
+            if (dd->capturesignal != -1)
+                FreeSignal(dd->capturesignal);
+            return AHIE_NOMEM;
+        }
+        dd->capturetask->pr_Task.tc_UserData = AudioCtrl;
+        Signal((struct Task *)dd->capturetask, SIGF_SINGLE);
     }
 
     return AHIE_OK;
@@ -280,8 +329,13 @@ _AHIsub_Stop(ULONG                   flags,
         dd->mixbuffer = NULL;
     }
 
-    if(flags & AHISF_RECORD) {
-        // Do nothing
+    if ((flags & AHISF_RECORD) && dd->capturetask) {
+        dd->capturestop = TRUE;
+        Signal((struct Task *)dd->capturetask, SIGF_SINGLE);
+        Wait(1UL << dd->capturesignal);
+        FreeSignal(dd->capturesignal);
+        FreeVec(dd->capturebuffers);
+        dd->capturebuffers = NULL;
     }
 }
 
