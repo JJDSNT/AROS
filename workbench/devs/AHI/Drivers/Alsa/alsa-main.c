@@ -131,21 +131,17 @@ _AHIsub_AllocAudio(struct TagItem         *taglist,
         return AHISF_ERROR;
     }
 
+    /* Retain the established playback rate when an output is present.
+     * An unavailable output must not prevent an independent capture start. */
     dd->alsahandle = ALSA_Open();
-
-    if(dd->alsahandle == NULL) {
-        bug("[Alsa]: Failed opening ALSA\n");
-        return AHISF_ERROR;
+    if (dd->alsahandle) {
+        if (ALSA_SetHWParams(dd->alsahandle, &freq)) {
+            AudioCtrl->ahiac_MixFreq = freq;
+        } else {
+            ALSA_DropAndClose(dd->alsahandle);
+            dd->alsahandle = NULL;
+        }
     }
-
-    if(!ALSA_SetHWParams(dd->alsahandle, &freq)) {
-        bug("[Alsa]: Failed setting ALSA hardware parameters\n");
-        ALSA_DropAndClose(dd->alsahandle);
-        dd->alsahandle = NULL;
-        return AHISF_ERROR;
-    }
-
-    AudioCtrl->ahiac_MixFreq = freq;
 
     D(bug("[Alsa]: AllocAudio completed\n"));
 
@@ -265,6 +261,19 @@ _AHIsub_Start(ULONG                   flags,
             { NP_Priority,  127                 },
             { TAG_DONE,     0                   }
         };
+
+        if (!dd->alsahandle) {
+            ULONG rate = AudioCtrl->ahiac_MixFreq;
+            dd->alsahandle = ALSA_Open();
+            if (!dd->alsahandle)
+                return AHIE_UNKNOWN;
+            if (!ALSA_SetHWParams(dd->alsahandle, &rate) ||
+                rate != AudioCtrl->ahiac_MixFreq) {
+                ALSA_DropAndClose(dd->alsahandle);
+                dd->alsahandle = NULL;
+                return AHIE_UNKNOWN;
+            }
+        }
 
         dd->mixbuffer = AllocVec(AudioCtrl->ahiac_BuffSize,
                                  MEMF_ANY | MEMF_PUBLIC);
