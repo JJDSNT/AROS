@@ -240,24 +240,30 @@ VOID ALSA_DropAndClose(APTR handle)
 
 BOOL ALSA_SetHWParams(APTR handle, ULONG *rate)
 {
-    snd_pcm_hw_params_t *hw_params;
-    LONG dir = 0;
-    int r = 0;
+    snd_pcm_hw_params_t *hw;
+    unsigned int actual_rate = *rate;
+    int dir = 0;
+    int rc = ALSACALL(snd_pcm_hw_params_malloc, &hw);
+    if (rc < 0)
+        return FALSE;
 
-    ALSACALL(snd_pcm_hw_params_malloc, &hw_params);
-    ALSACALL(snd_pcm_hw_params_any, handle, hw_params);
-    ALSACALL(snd_pcm_hw_params_set_access, handle, hw_params,
-             SND_PCM_ACCESS_RW_INTERLEAVED);
-    ALSACALL(snd_pcm_hw_params_set_format, handle, hw_params,
-             SND_PCM_FORMAT_S16_LE);
-    ALSACALL(snd_pcm_hw_params_set_channels, handle, hw_params, 2);
-    r = ALSACALL(snd_pcm_hw_params_set_rate_near, handle, hw_params, rate, &dir);
-    ALSACALL(snd_pcm_hw_params_set_buffer_size, handle, hw_params, 2048);
-
-    ALSACALL(snd_pcm_hw_params, handle, hw_params);
-    ALSACALL(snd_pcm_hw_params_free, hw_params);
-
-    return (r >= 0);
+    if ((rc = ALSACALL(snd_pcm_hw_params_any, handle, hw)) >= 0 &&
+        (rc = ALSACALL(snd_pcm_hw_params_set_access, handle, hw,
+                       SND_PCM_ACCESS_RW_INTERLEAVED)) >= 0 &&
+        (rc = ALSACALL(snd_pcm_hw_params_set_format, handle, hw,
+                       SND_PCM_FORMAT_S16_LE)) >= 0 &&
+        (rc = ALSACALL(snd_pcm_hw_params_set_channels, handle, hw, 2)) >= 0 &&
+        (rc = ALSACALL(snd_pcm_hw_params_set_rate_near, handle, hw,
+                       &actual_rate, &dir)) >= 0) {
+        /* Keep 2048 as a preference, including PCMs that reject it. */
+        ALSACALL(snd_pcm_hw_params_set_buffer_size, handle, hw, 2048);
+        rc = ALSACALL(snd_pcm_hw_params, handle, hw);
+    }
+    ALSACALL(snd_pcm_hw_params_free, hw);
+    if (rc < 0)
+        return FALSE;
+    *rate = actual_rate;
+    return TRUE;
 }
 
 LONG ALSA_Write(APTR handle, APTR buffer, ULONG size)
