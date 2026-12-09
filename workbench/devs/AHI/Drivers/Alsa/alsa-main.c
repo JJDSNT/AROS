@@ -292,11 +292,15 @@ _AHIsub_Start(ULONG                   flags,
         if(dd->slavetask != NULL) {
             Wait(1L << dd->mastersignal);    // Wait for slave to come alive
 
-            if(dd->slavetask == NULL) {      // Is slave alive or dead?
+            if (!dd->slavetask) {
+                FreeVec(dd->mixbuffer);
+                dd->mixbuffer = NULL;
                 return AHIE_UNKNOWN;
             }
         } else {
-            return AHIE_NOMEM;                 // Well, out of memory or whatever...
+            FreeVec(dd->mixbuffer);
+            dd->mixbuffer = NULL;
+            return AHIE_NOMEM;
         }
     }
 
@@ -469,7 +473,7 @@ _AHIsub_HardwareControl(ULONG                   attribute,
         return TRUE;
 
     case AHIC_OutputVolume_Query:
-        if(AlsaBase->al_MixerElem) {
+        if (AlsaBase->al_MixerElem && AlsaBase->al_MaxVolume > 0) {
             LONG val = ALSA_MixerGetVolume(AlsaBase->al_MixerElem);
             val = val * 0x20 / AlsaBase->al_MaxVolume;
             return LogToLin(0x20 - val);

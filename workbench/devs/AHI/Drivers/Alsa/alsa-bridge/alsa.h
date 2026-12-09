@@ -47,7 +47,7 @@ BOOL ALSA_SetHWParams(APTR handle, ULONG *rate);
 
 LONG ALSA_Write(APTR handle, APTR buffer, ULONG size);
 
-VOID ALSA_Prepare(APTR handle);
+LONG ALSA_Prepare(APTR handle);
 
 LONG ALSA_Avail(APTR handle);
 BOOL ALSA_Retryable(LONG error);
