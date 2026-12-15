@@ -480,16 +480,34 @@ LONG DoOpen(struct emulbase *emulbase, struct filehandle *fh, LONG access, LONG 
             flags |= O_CREAT;
         }
 
+#ifdef HOST_OS_linux
+        /*
+         * A writable open of a lower overlayfs file may copy its data before
+         * returning. On Linux, periodic hosted timer interrupts can restart
+         * the copy-up from scratch, indefinitely. Preserve MODE_OLDFILE's
+         * writable handle semantics and defer virtual IRQs only across the
+         * potentially copying open. Do not extend this to truncating opens.
+         */
+        BOOL may_copy = (flags & O_ACCMODE) == O_RDWR && !(flags & O_TRUNC);
+        if (may_copy)
+            Disable();
+#endif
         r = HOST_VACALL3(emulbase->pdata.SysIFace->open, fh->hostname, flags, 0770);
         AROS_HOST_BARRIER
+        int open_error = r < 0 ? *emulbase->pdata.errnoPtr : 0;
+#ifdef HOST_OS_linux
+        if (may_copy)
+            Enable();
+#endif
 
-        if (r < 0 && err_u2a(emulbase) == ERROR_WRITE_PROTECTED)
+        if (r < 0 && errno_u2a(open_error) == ERROR_WRITE_PROTECTED)
         {
             /* Try again with read-only access. This is needed because AROS
              * FS handlers should only pay attention to R/W protection flags
              * when the corresponding operation is attempted on the file */
             r = emulbase->pdata.SysIFace->open(fh->hostname, O_RDONLY, 0770);
             AROS_HOST_BARRIER
+            open_error = r < 0 ? *emulbase->pdata.errnoPtr : 0;
         }
         if (r >= 0)
         {
@@ -498,7 +516,7 @@ LONG DoOpen(struct emulbase *emulbase, struct filehandle *fh, LONG access, LONG 
             ret = 0;
         }
         else
-            ret = err_u2a(emulbase);
+            ret = errno_u2a(open_error);
     }
 
     if (AllowDir && S_ISDIR(st.st_mode))
