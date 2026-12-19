@@ -203,16 +203,20 @@ void AsyncPrinter(void)
          
             if((PrintProcess = CreateNewProc(Tags)))
             {
-                PutMsg(&PrintProcess->pr_MsgPort, &pm->pm_Msg);
-                
-                setattrs(DataTypesBase, object, DTA_PrinterProc, PrintProcess,
+                /* Before the message: the process clears it when it ends. */
+                setattrs(object, DTA_PrinterProc, PrintProcess,
                          TAG_DONE);
+                
+                PutMsg(&PrintProcess->pr_MsgPort, &pm->pm_Msg);
                 
                 retval = TRUE;
             }
             else
                 FreeVec(pm);
         }
+        
+        if (!retval)
+            dtsi->si_Flags &= ~DTSIF_PRINTING;
     }
     
     ReleaseSemaphore(&(GPB(DataTypesBase)->dtb_Semaphores[SEM_ASYNC]));
