@@ -24,7 +24,8 @@
     for ports with one CPU):
 
         KRN_IPICALL                     defined, to build this code
-        KRN_IPICALL_MAXCPUS             the most CPUs the port can have
+        KRN_IPICALL_DYNAMIC             size and allocate the table at boot
+        KRN_IPICALL_MAXCPUS             the most CPUs a fixed-capacity port can have
         KRN_IPICALL_STATIC              optional: keep the queues in the kernel's
                                         own data, for a port that sets them up
                                         before exec's allocator can be used
@@ -67,7 +68,7 @@ struct IPIHook
 #if defined(KRN_IPICALL)
 
 /* Set up the queues of the first 'cpus' CPUs. Needs exec's allocator; can be called again for more. */
-void krnIPICallInit(ULONG cpus);
+BOOL krnIPICallInit(ULONG cpus);
 
 /*
  * Make 'bits' pending for a CPU and interrupt it for those that were not

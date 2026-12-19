@@ -491,13 +491,27 @@ static BOOL hosted_ipi_test(void)
     ULONG observed[2] = { (ULONG)-1, (ULONG)-1 };
     IPTR arg = (IPTR)observed;
 
-    krnIPICallInit(2);
+    ULONG capacity = 2;
+    if (HostIFace->Version >= HOSTINTERFACE_TOPOLOGY_VERSION && hosted_ipi->eligible_cpus)
+    {
+        ULONG eligible = hosted_ipi->eligible_cpus();
+        AROS_HOST_BARRIER
+        /* H2 also runs with a single eligible host CPU as a control. */
+        if (eligible > capacity)
+            capacity = eligible;
+    }
+    if (!krnIPICallInit(capacity))
+        return FALSE;
+    nbug("[H2] shared IPI queue capacity=%u\n", capacity);
     __atomic_store_n(&hosted_boot_polling, 1, __ATOMIC_RELEASE);
     ULONG sent = krnIPICall(&hook, &mask, 1, FALSE, 1, &arg);
     BOOL locks_ok = sent == 1 && hosted_spin_test();
     BOOL slots_ok = !hosted_exec_slots || hosted_exec_slots_test();
+    ULONG parked_mask = 4;
+    BOOL offline_ok = capacity <= 2 ||
+        krnIPICall(&hook, &parked_mask, 1, FALSE, 1, &arg) == 0;
     __atomic_store_n(&hosted_boot_polling, 0, __ATOMIC_RELEASE);
-    if (sent != 1 || observed[0] != 1 || observed[1] != 0 || !locks_ok || !slots_ok)
+    if (sent != 1 || observed[0] != 1 || observed[1] != 0 || !locks_ok || !slots_ok || !offline_ok)
         return FALSE;
     nbug("[H2] shared IPI queue: synchronous round trip cpu=0 -> cpu=1 -> cpu=0\n");
     if (hosted_cpu_local)

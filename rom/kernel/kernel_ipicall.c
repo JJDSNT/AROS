@@ -61,6 +61,24 @@ struct KrnIPICPU
     struct KrnIPICall   kcp_Pool[KRN_IPICALL_POOL];
 };
 
+#ifdef KRN_IPICALL_DYNAMIC
+struct KrnIPITable
+{
+    ULONG count;
+    struct KrnIPICPU cpus[];
+};
+
+static struct KrnIPITable *krnIPITable;
+
+static ULONG krnIPICapacity(void)
+{
+    struct KrnIPITable *table = __atomic_load_n(&krnIPITable, __ATOMIC_ACQUIRE);
+
+    return table ? table->count : 0;
+}
+#else
+#define krnIPICapacity() KRN_IPICALL_MAXCPUS
+
 static struct KrnIPICPU *krnIPICPUs[KRN_IPICALL_MAXCPUS];
 
 #if defined(KRN_IPICALL_STATIC)
@@ -68,11 +86,19 @@ static struct KrnIPICPU *krnIPICPUs[KRN_IPICALL_MAXCPUS];
 static struct KrnIPICPU krnIPIStatic[KRN_IPICALL_MAXCPUS];
 #endif
 
+#endif
+
 static inline struct KrnIPICPU *krnIPIData(ULONG cpu)
 {
+#ifdef KRN_IPICALL_DYNAMIC
+    struct KrnIPITable *table = __atomic_load_n(&krnIPITable, __ATOMIC_ACQUIRE);
+
+    return table && cpu < table->count ? &table->cpus[cpu] : NULL;
+#else
     if (cpu >= KRN_IPICALL_MAXCPUS)
         return NULL;
     return __atomic_load_n(&krnIPICPUs[cpu], __ATOMIC_ACQUIRE);
+#endif
 }
 
 /*
@@ -93,10 +119,44 @@ static inline BOOL krnIPIPush(struct KrnIPICall **list, struct KrnIPICall *call)
     return (old == NULL);
 }
 
-void krnIPICallInit(ULONG cpus)
+static void krnIPIInitPool(struct KrnIPICPU *kcp, ULONG cpu)
 {
-    ULONG cpu, i;
+    ULONG i;
 
+    for (i = 0; i < KRN_IPICALL_POOL; i++)
+    {
+        kcp->kcp_Pool[i].kic_Owner = cpu;
+        kcp->kcp_Pool[i].kic_Next = kcp->kcp_Free;
+        kcp->kcp_Free = &kcp->kcp_Pool[i];
+    }
+}
+
+/* Called by the boot CPU before sending requests. */
+BOOL krnIPICallInit(ULONG cpus)
+{
+    ULONG cpu;
+
+#ifdef KRN_IPICALL_DYNAMIC
+    struct KrnIPITable *table;
+    IPTR bytes;
+
+    if (krnIPICapacity())
+        return cpus == krnIPICapacity();
+
+    if (!cpus || __builtin_mul_overflow((IPTR)cpus, sizeof(table->cpus[0]), &bytes) ||
+        __builtin_add_overflow(bytes, sizeof(*table), &bytes))
+        return FALSE;
+
+    table = AllocMem(bytes, MEMF_PUBLIC | MEMF_CLEAR);
+    if (!table)
+        return FALSE;
+
+    table->count = cpus;
+    for (cpu = 0; cpu < cpus; cpu++)
+        krnIPIInitPool(&table->cpus[cpu], cpu);
+
+    __atomic_store_n(&krnIPITable, table, __ATOMIC_RELEASE);
+#else
     if (cpus > KRN_IPICALL_MAXCPUS)
         cpus = KRN_IPICALL_MAXCPUS;
 
@@ -112,18 +172,14 @@ void krnIPICallInit(ULONG cpus)
 #else
         kcp = AllocMem(sizeof(struct KrnIPICPU), MEMF_PUBLIC | MEMF_CLEAR);
         if (!kcp)
-            break;
+            return FALSE;
 #endif
 
-        for (i = 0; i < KRN_IPICALL_POOL; i++)
-        {
-            kcp->kcp_Pool[i].kic_Owner = cpu;
-            kcp->kcp_Pool[i].kic_Next = kcp->kcp_Free;
-            kcp->kcp_Free = &kcp->kcp_Pool[i];
-        }
-
+        krnIPIInitPool(kcp, cpu);
         __atomic_store_n(&krnIPICPUs[cpu], kcp, __ATOMIC_RELEASE);
     }
+#endif
+    return TRUE;
 }
 
 static void krnIPIPostAdmitted(ULONG cpu, ULONG bits)
@@ -209,11 +265,12 @@ ULONG krnIPICall(struct Hook *hook, const ULONG *mask, ULONG words, BOOL async, 
 {
     ULONG done = 0;
     ULONG cpu, i, sent = 0;
+    ULONG capacity = krnIPICapacity();
 
     if (!hook || !mask || (nargs > IPI_CALL_HOOK_MAX_ARGS))
         return 0;
 
-    for (cpu = 0; (cpu < words * 32) && (cpu < KRN_IPICALL_MAXCPUS); cpu++)
+    for (cpu = 0; (cpu / 32 < words) && (cpu < capacity); cpu++)
     {
         struct KrnIPICPU *target;
         struct KrnIPICall *call;
@@ -348,6 +405,7 @@ void krnIPICallCancel(APTR hookEntry, IPTR arg1)
 {
     ULONG cpu, i;
     BOOL again;
+    ULONG capacity = krnIPICapacity();
 
     /*
      * A call that is running can queue another for the same argument (a
@@ -361,7 +419,7 @@ void krnIPICallCancel(APTR hookEntry, IPTR arg1)
     {
     again = FALSE;
 
-    for (cpu = 0; cpu < KRN_IPICALL_MAXCPUS; cpu++)
+    for (cpu = 0; cpu < capacity; cpu++)
     {
         struct KrnIPICPU *kcp = krnIPIData(cpu);
 

@@ -508,6 +508,13 @@ int Host_H1_Start(void)
     return start_worker();
 }
 
+static unsigned int eligible_cpus;
+
+static unsigned int h2_eligible_cpus(void)
+{
+    return eligible_cpus;
+}
+
 static int h2_start(void (*drain)(void))
 {
     const char *mode = getenv("AROS_HOSTED_H2");
@@ -522,7 +529,8 @@ static int h2_start(void (*drain)(void))
         fputs("[SMP] cannot determine Linux CPU affinity\n", stderr);
         return -1;
     }
-    fprintf(stderr, "[SMP] available host logical CPUs=%u\n", affinity.count);
+    eligible_cpus = affinity.count;
+    fprintf(stderr, "[SMP] available host logical CPUs=%u\n", eligible_cpus);
     host_cpu_affinity_release(&affinity);
     if (directed && !install_ipi_signal())
         return -1;
@@ -593,5 +601,6 @@ const struct HostedIPI Host_H2_IPI =
     .on_boot_stack = on_boot_stack,
     .context_errno = h2_context_errno,
     .exec_state = h2_exec_state,
+    .eligible_cpus = h2_eligible_cpus,
 };
 #endif

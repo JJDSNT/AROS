@@ -10,6 +10,7 @@
 #define HOSTINTERFACE_STACK_VERSION 10
 #define HOSTINTERFACE_CONTEXT_VERSION 11
 #define HOSTINTERFACE_EXEC_STATE_VERSION 12
+#define HOSTINTERFACE_TOPOLOGY_VERSION 13
 
 struct HostedExecState;
 
@@ -30,6 +31,7 @@ struct HostedIPI
     int (*on_boot_stack)(const void *address);
     int *(*context_errno)(void);
     struct HostedExecState *(*exec_state)(void);
+    unsigned int (*eligible_cpus)(void);
 };
 
 struct HostInterface
