@@ -104,6 +104,10 @@ struct TraceLocation
 BOOL PrepareContext(struct Task *task, APTR entryPoint, APTR fallBack,
                     const struct TagItem *tagList, struct ExecBase *SysBase);
 
+#ifdef AROS_LINUX_HOSTED_IPI
+void *Exec_GetTaskCPUMask(struct Task *task);
+void *Exec_AllocTaskCPUMask(struct Task *task, struct ExecBase *SysBase);
+#endif
 BOOL Exec_InitETask(struct Task *task, struct Task *parent, struct ExecBase *SysBase);
 void Exec_CleanupETask(struct Task *task, struct ExecBase *SysBase);
 void Exec_ExpungeETask(struct ETask *et, struct ExecBase *SysBase);

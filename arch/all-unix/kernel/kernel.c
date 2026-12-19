@@ -424,12 +424,13 @@ static BOOL hosted_spin_test(void)
 struct HostedExecCheck
 {
     struct Task *task;
-    const ULONG *affinity;
     BOOL direct;
     BOOL live;
     BOOL observed;
 };
 
+extern void *Exec_GetTaskCPUMask(struct Task *task);
+extern void *Exec_AllocTaskCPUMask(struct Task *task, struct ExecBase *SysBase);
 extern BOOL PrepareContext(struct Task *, APTR, APTR,
     const struct TagItem *, struct ExecBase *);
 extern void krn_HostedEnterBootstrap(IPTR sp, IPTR pc, IPTR arg);
@@ -471,7 +472,8 @@ static void hosted_bootstrap_entry(struct HostedExecCheck *check)
 
     asm volatile("movq %%rsp,%0" : "=r"(sp));
     if (sp < (IPTR)task->tc_SPLower || sp >= (IPTR)task->tc_SPUpper ||
-        KrnIsSuper() != (check->direct ? 0 : 1) || FindTask(NULL) != task)
+        KrnIsSuper() != (check->direct ? 0 : 1) || FindTask(NULL) != task ||
+        !KrnCPUInMask(krnIPIPortThisCPU(), Exec_GetTaskCPUMask(task)))
         return;
 
     if (check->live)
@@ -519,11 +521,10 @@ static void hosted_run_bootstrap(void *arg)
         return;
 
     struct Task *task = check->task;
-    struct ETask *et = task->tc_UnionETask.tc_ETask;
+    struct ETask *et = GetETask(task);
     ULONG cpu = krnIPIPortThisCPU();
     struct KernelBase *KernelBase = getKernelBase();
-    if (!KrnCPUInMask(cpu, (void *)check->affinity) ||
-        !(task->tc_Flags & TF_ETASK) || !et ||
+    if (!et || !KrnCPUInMask(cpu, Exec_GetTaskCPUMask(task)) ||
         !et->et_RegFrame || !et->et_UniqueID ||
         et->et_TaskMsgPort.mp_SigTask != task || task->tc_State != TS_READY)
         return;
@@ -580,15 +581,16 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     task->tc_SPReg = (APTR)((IPTR)task->tc_SPUpper & ~(IPTR)(AROS_STACKALIGN - 1));
 
     const ULONG words = krnCPUMaskWords(capacity);
-    void *affinity = KrnAllocCPUMask();
+    void *affinity = Exec_AllocTaskCPUMask(task, SysBase);
     if (!affinity)
     {
         krn_DisposeBootstrapTask(task, KernelBase, SysBase);
         return FALSE;
     }
 
+    KrnClearCPUMask(affinity);
     struct HostedExecCheck check = {
-        .task = task, .affinity = affinity,
+        .task = task,
         .direct = run != NULL, .live = live
     };
     const struct TagItem tags[] = {
@@ -597,7 +599,6 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     };
     if (!PrepareContext(task, hosted_bootstrap_entry, krn_HostedReturnBootstrap, tags, SysBase))
     {
-        KrnFreeCPUMask(affinity);
         krn_DisposeBootstrapTask(task, KernelBase, SysBase);
         return FALSE;
     }
@@ -643,10 +644,10 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
         boot.IDNestCnt == IDNESTCOUNT_GET && boot.TDNestCnt == TDNESTCOUNT_GET &&
         boot.Quantum == SCHEDQUANTUM_GET && boot.Elapsed == SCHEDELAPSED_GET &&
         boot.SysFlags == SysBase->SysFlags;
-    KrnFreeCPUMask(affinity);
     krn_DisposeBootstrapTask(task, KernelBase, SysBase);
     if (verified)
     {
+        nbug("[H3] secondary bootstrap used its ETask-owned CPU mask\n");
         nbug("[H3] kernel CPU-mask API passed bootstrap and selector checks\n");
         nbug("[H3] bootstrap affinity selected guest CPU 1 and excluded CPU 0\n");
         if (run)
