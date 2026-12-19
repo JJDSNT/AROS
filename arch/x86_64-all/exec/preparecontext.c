@@ -34,10 +34,15 @@ BOOL PrepareContext(struct Task *task, APTR entryPoint, APTR fallBack,
        bug("[%s] Task @ 0x%p has missaligned SP 0x%p (%02x)\n", __func__, task, sp, (IPTR)sp & (AROS_STACKALIGN - 1));
     }
 
-    ctx = KrnCreateContext();
-    task->tc_UnionETask.tc_ETask->et_RegFrame = ctx;
+    /* A CPU bootstrap task can already own a fresh context. */
+    ctx = task->tc_UnionETask.tc_ETask->et_RegFrame;
     if (!ctx)
-        return FALSE;
+    {
+        ctx = KrnCreateContext();
+        if (!ctx)
+            return FALSE;
+        task->tc_UnionETask.tc_ETask->et_RegFrame = ctx;
+    }
 
     while ((t = LibNextTagItem(&tstate)))
     {

@@ -220,6 +220,7 @@ static const char *kernel_functions[] =
  */
 #ifdef AROS_LINUX_HOSTED_IPI
 #include <asm/cpu.h>
+#include <utility/tagitem.h>
 #include <aros/types/spinlock_s.h>
 #include <kernel_x86_spinlock.inc>
 #include <kernel_x86_bootstrap.inc>
@@ -420,6 +421,68 @@ struct HostedExecCheck
     BOOL observed;
 };
 
+extern BOOL PrepareContext(struct Task *, APTR, APTR,
+    const struct TagItem *, struct ExecBase *);
+extern void krn_HostedEnterBootstrap(IPTR sp, IPTR pc, IPTR arg);
+extern void krn_HostedReturnBootstrap(void);
+
+/*
+ * Enter the initial task frame and return through TaskExitStub. R12 holds
+ * the interrupted stack pointer across the C entry and its exit stub.
+ * The IPI remains masked throughout, including on the task's stack.
+ */
+asm(
+    ".text\n"
+    ".hidden krn_HostedEnterBootstrap\n"
+    ".type krn_HostedEnterBootstrap,@function\n"
+    "krn_HostedEnterBootstrap:\n"
+    "pushq %rbp\n"
+    "pushq %r12\n"
+    "movq %rsp,%r12\n"
+    "xorq %rbp,%rbp\n"
+    "movq %rdi,%rsp\n"
+    "movq %rdx,%rdi\n"
+    "jmp *%rsi\n"
+    ".size krn_HostedEnterBootstrap,.-krn_HostedEnterBootstrap\n"
+    ".hidden krn_HostedReturnBootstrap\n"
+    ".type krn_HostedReturnBootstrap,@function\n"
+    "krn_HostedReturnBootstrap:\n"
+    "movq %r12,%rsp\n"
+    "popq %r12\n"
+    "popq %rbp\n"
+    "ret\n"
+    ".size krn_HostedReturnBootstrap,.-krn_HostedReturnBootstrap\n"
+);
+
+static void hosted_bootstrap_entry(struct HostedExecCheck *check)
+{
+    struct Task *task = check->task;
+    IPTR sp;
+
+    asm volatile("movq %%rsp,%0" : "=r"(sp));
+    if (sp < (IPTR)task->tc_SPLower || sp >= (IPTR)task->tc_SPUpper)
+        return;
+
+    Disable();
+    Forbid();
+    SCHEDQUANTUM_SET(7);
+    SCHEDELAPSED_SET(3);
+    FLAG_SCHEDSWITCH_SET;
+    FLAG_SCHEDQUANTUM_SET;
+    check->observed = FindTask(NULL) == task &&
+        GET_THIS_TASK == task &&
+        IDNESTCOUNT_GET == 0 && TDNESTCOUNT_GET == 0 &&
+        SCHEDQUANTUM_GET == 7 && SCHEDELAPSED_GET == 3 &&
+        FLAG_SCHEDSWITCH_ISSET && FLAG_SCHEDQUANTUM_ISSET;
+
+    SCHEDQUANTUM_SET(0);
+    SCHEDELAPSED_SET(0);
+    FLAG_SCHEDSWITCH_CLEAR;
+    FLAG_SCHEDQUANTUM_CLEAR;
+    Permit();
+    Enable();
+}
+
 AROS_UFH3(IPTR, hosted_check_exec_slots,
     AROS_UFHA(struct IPIHook *, call, A0),
     AROS_UFHA(APTR, object, A2),
@@ -444,24 +507,8 @@ AROS_UFH3(IPTR, hosted_check_exec_slots,
 
     task->tc_State = TS_RUN;
     SET_THIS_TASK(task);
-    Disable();
-    Forbid();
-    SCHEDQUANTUM_SET(7);
-    SCHEDELAPSED_SET(3);
-    FLAG_SCHEDSWITCH_SET;
-    FLAG_SCHEDQUANTUM_SET;
-    check->observed = FindTask(NULL) == task &&
-        GET_THIS_TASK == task &&
-        IDNESTCOUNT_GET == 0 && TDNESTCOUNT_GET == 0 &&
-        SCHEDQUANTUM_GET == 7 && SCHEDELAPSED_GET == 3 &&
-        FLAG_SCHEDSWITCH_ISSET && FLAG_SCHEDQUANTUM_ISSET;
-
-    SCHEDQUANTUM_SET(0);
-    SCHEDELAPSED_SET(0);
-    FLAG_SCHEDSWITCH_CLEAR;
-    FLAG_SCHEDQUANTUM_CLEAR;
-    Permit();
-    Enable();
+    struct AROSCPUContext *ctx = et->et_RegFrame;
+    krn_HostedEnterBootstrap(ctx->regs.rsp, ctx->regs.rip, ctx->regs.rdi);
     SET_THIS_TASK(NULL);
     task->tc_State = TS_READY;
     check->observed = check->observed && FindTask(NULL) == NULL &&
@@ -478,13 +525,41 @@ static BOOL hosted_exec_slots_test(void)
     if (!task)
         return FALSE;
 
+    struct MemList stackRequest = {
+        .ml_NumEntries = 1,
+        .ml_ME = {{ .me_Reqs = MEMF_PUBLIC | MEMF_CLEAR,
+                    .me_Length = AROS_STACKSIZE }}
+    };
+    ULONG memFlags;
+    struct MemList *stack = NewAllocEntry(&stackRequest, &memFlags);
+    if (!stack)
+    {
+        krn_DisposeBootstrapTask(task, KernelBase, SysBase);
+        return FALSE;
+    }
+
+    AddTail(&task->tc_MemEntry, &stack->ml_Node);
+    task->tc_SPLower = stack->ml_ME[0].me_Addr;
+    task->tc_SPUpper = (UBYTE *)task->tc_SPLower + stack->ml_ME[0].me_Length;
+    task->tc_SPReg = (APTR)((IPTR)task->tc_SPUpper & ~(IPTR)(AROS_STACKALIGN - 1));
+
+    struct HostedExecCheck check = { .task = task };
+    const struct TagItem tags[] = {
+        { TASKTAG_ARG1, (IPTR)&check },
+        { TAG_DONE, 0 }
+    };
+    if (!PrepareContext(task, hosted_bootstrap_entry, krn_HostedReturnBootstrap, tags, SysBase))
+    {
+        krn_DisposeBootstrapTask(task, KernelBase, SysBase);
+        return FALSE;
+    }
+
     const struct HostedExecState boot = {
         .ThisTask = GET_THIS_TASK, .Quantum = SCHEDQUANTUM_GET,
         .Elapsed = SCHEDELAPSED_GET, .SysFlags = SysBase->SysFlags,
         .IDNestCnt = IDNESTCOUNT_GET,
         .TDNestCnt = TDNESTCOUNT_GET
     };
-    struct HostedExecCheck check = { .task = task };
     struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_check_exec_slots };
     IPTR arg = (IPTR)&check;
     ULONG mask = 2;
@@ -496,7 +571,7 @@ static BOOL hosted_exec_slots_test(void)
         boot.SysFlags == SysBase->SysFlags;
     krn_DisposeBootstrapTask(task, KernelBase, SysBase);
     if (verified)
-        nbug("[H3] secondary bootstrap task verified; boot CPU state preserved\n");
+        nbug("[H3] secondary bootstrap ran on its Exec stack; boot CPU state preserved\n");
     return verified;
 }
 
