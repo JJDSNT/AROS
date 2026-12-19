@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #define HOSTINTERFACE_VERSION 6
+#define HOSTINTERFACE_H1_VERSION 7
 
 struct HostInterface
 {
@@ -39,6 +40,9 @@ struct HostInterface
     volatile int cocoa_event_read;
     /* button: the mouse button, or for key events the keyboard type (1 = ISO) */
     struct { int type; int x, y; int button; int keycode; } cocoa_events[COCOA_EVENT_RING_SIZE];
+
+    /* Optional Linux x86_64 parked-worker hook, available since version 7. */
+    int (*h1_start)(void);
 };
 
 #endif /* !_HOSTINTERFACE_H */

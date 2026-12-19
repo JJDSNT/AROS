@@ -346,6 +346,16 @@ int core_Start(void *libc)
         krnPanic(KernelBase, "Unsupported Linux x86_64 signal FP state");
         return FALSE;
     }
+    if (HostIFace->Version >= HOSTINTERFACE_H1_VERSION && HostIFace->h1_start)
+    {
+        int started = HostIFace->h1_start();
+        AROS_HOST_BARRIER
+        if (!started)
+        {
+            nbug("[H1] experimental startup failed\n");
+            return FALSE;
+        }
+    }
 #endif
     return TRUE;
 }
