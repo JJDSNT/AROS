@@ -222,6 +222,7 @@ static const char *kernel_functions[] =
 #include <asm/cpu.h>
 #include <aros/types/spinlock_s.h>
 #include <kernel_x86_spinlock.inc>
+#include <kernel_x86_bootstrap.inc>
 
 static const struct HostedIPI *hosted_ipi;
 static ULONG hosted_boot_polling;
@@ -415,7 +416,7 @@ static BOOL hosted_spin_test(void)
 
 struct HostedExecCheck
 {
-    struct Task marker;
+    struct Task *task;
     BOOL observed;
 };
 
@@ -434,15 +435,23 @@ AROS_UFH3(IPTR, hosted_check_exec_slots,
         FLAG_SCHEDSWITCH_ISSET || FLAG_SCHEDQUANTUM_ISSET)
         return 0;
 
-    SET_THIS_TASK(&check->marker);
+    struct Task *task = check->task;
+    struct ETask *et = task->tc_UnionETask.tc_ETask;
+    if (krnIPIPortThisCPU() != 1 || !(task->tc_Flags & TF_ETASK) || !et ||
+        !et->et_RegFrame || !et->et_UniqueID ||
+        et->et_TaskMsgPort.mp_SigTask != task || task->tc_State != TS_READY)
+        return 0;
+
+    task->tc_State = TS_RUN;
+    SET_THIS_TASK(task);
     Disable();
     Forbid();
     SCHEDQUANTUM_SET(7);
     SCHEDELAPSED_SET(3);
     FLAG_SCHEDSWITCH_SET;
     FLAG_SCHEDQUANTUM_SET;
-    check->observed = FindTask(NULL) == &check->marker &&
-        GET_THIS_TASK == &check->marker &&
+    check->observed = FindTask(NULL) == task &&
+        GET_THIS_TASK == task &&
         IDNESTCOUNT_GET == 0 && TDNESTCOUNT_GET == 0 &&
         SCHEDQUANTUM_GET == 7 && SCHEDELAPSED_GET == 3 &&
         FLAG_SCHEDSWITCH_ISSET && FLAG_SCHEDQUANTUM_ISSET;
@@ -454,6 +463,7 @@ AROS_UFH3(IPTR, hosted_check_exec_slots,
     Permit();
     Enable();
     SET_THIS_TASK(NULL);
+    task->tc_State = TS_READY;
     check->observed = check->observed && FindTask(NULL) == NULL &&
         IDNESTCOUNT_GET == -1 && TDNESTCOUNT_GET == -1;
     return 0;
@@ -463,25 +473,31 @@ AROS_UFH3(IPTR, hosted_check_exec_slots,
 
 static BOOL hosted_exec_slots_test(void)
 {
+    struct KernelBase *KernelBase = getKernelBase();
+    struct Task *task = krn_CreateBootstrapTask(1, KernelBase, SysBase);
+    if (!task)
+        return FALSE;
+
     const struct HostedExecState boot = {
         .ThisTask = GET_THIS_TASK, .Quantum = SCHEDQUANTUM_GET,
         .Elapsed = SCHEDELAPSED_GET, .SysFlags = SysBase->SysFlags,
         .IDNestCnt = IDNESTCOUNT_GET,
         .TDNestCnt = TDNESTCOUNT_GET
     };
-    struct HostedExecCheck check = { 0 };
+    struct HostedExecCheck check = { .task = task };
     struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_check_exec_slots };
     IPTR arg = (IPTR)&check;
     ULONG mask = 2;
 
-    if (krnIPICall(&hook, &mask, 1, FALSE, 1, &arg) != 1 || !check.observed ||
-        boot.ThisTask != GET_THIS_TASK || boot.IDNestCnt != IDNESTCOUNT_GET ||
-        boot.TDNestCnt != TDNESTCOUNT_GET || boot.Quantum != SCHEDQUANTUM_GET ||
-        boot.Elapsed != SCHEDELAPSED_GET || boot.SysFlags != SysBase->SysFlags)
-        return FALSE;
-
-    nbug("[H3] secondary Exec slots verified; boot CPU state preserved\n");
-    return TRUE;
+    BOOL verified = krnIPICall(&hook, &mask, 1, FALSE, 1, &arg) == 1 &&
+        check.observed && boot.ThisTask == GET_THIS_TASK &&
+        boot.IDNestCnt == IDNESTCOUNT_GET && boot.TDNestCnt == TDNESTCOUNT_GET &&
+        boot.Quantum == SCHEDQUANTUM_GET && boot.Elapsed == SCHEDELAPSED_GET &&
+        boot.SysFlags == SysBase->SysFlags;
+    krn_DisposeBootstrapTask(task, KernelBase, SysBase);
+    if (verified)
+        nbug("[H3] secondary bootstrap task verified; boot CPU state preserved\n");
+    return verified;
 }
 
 static BOOL hosted_ipi_test(void)
