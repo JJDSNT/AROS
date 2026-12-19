@@ -3,6 +3,7 @@ include $(SRCDIR)/config/aros.cfg
 
 #MM- test : test-freetype
 #MM- test-freetype : \
+#MM      test-freetype-allocfail \
 #MM      test-freetype-ftstring \
 #MM      test-freetype-ftstring-static \
 #MM      test-freetype-ftview \
@@ -10,6 +11,7 @@ include $(SRCDIR)/config/aros.cfg
 
 #MM- test-quick : test-freetype-quick
 #MM- test-freetype-quick : \
+#MM      test-freetype-allocfail-quick \
 #MM      test-freetype-ftstring-quick \
 #MM      test-freetype-ftstring-static-quick \
 #MM      test-freetype-ftview-quick \
@@ -84,6 +86,12 @@ USER_CPPFLAGS		:= -DDEVICE_AROS
     libname=graph files="$(addprefix $(FT2SRCDIR)/graph/,$(FILES))"
 
 EXEDIR := $(AROS_TESTS)/freetype
+
+#MM test-freetype-allocfail : includes linklibs workbench-libs-freetype-module-linklib
+
+%build_prog mmake=test-freetype-allocfail \
+    progname=allocfail targetdir=$(EXEDIR) \
+    files=allocfail uselibs="freetype2"
 
 # Unfortunately, this code is not yet gcc 4.6.1 paranoia clean
 NOWARN_FLAGS := $(NOWARN_SWITCH) $(NOWARN_STRINGOP_OVERFLOW) -Wno-error
