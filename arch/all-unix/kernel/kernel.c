@@ -248,10 +248,17 @@ void core_CheckSignalStack(const void *address)
 {
     if (!__atomic_exchange_n(&hosted_check_stack, 0, __ATOMIC_RELAXED))
         return;
+#if defined(__AROSEXEC_SMP__)
+    if (HostIFace->h2->on_boot_stack(address))
+        nbug("[SMP] Exec context switch uses the boot CPU alternate stack\n");
+    else
+        nbug("[SMP] Exec context switch missed the boot CPU alternate stack\n");
+#else
     if (HostIFace->h2->on_boot_stack(address))
         nbug("[H3] Exec syscall uses the boot CPU alternate stack\n");
     else
         nbug("[H3] Exec syscall missed the boot CPU alternate stack\n");
+#endif
 }
 
 unsigned int *core_LocalSupervisor(void)
@@ -966,17 +973,27 @@ int core_Start(void *libc)
     SIGEMPTYSET(&sa.sa_mask);
     sa.sa_flags = SA_RESTART;
 #ifdef AROS_LINUX_HOSTED_IPI
-    if (HostIFace->Version >= HOSTINTERFACE_STACK_VERSION && HostIFace->h2)
+    int prepared = 0;
+#if defined(__AROSEXEC_SMP__)
+    /* The interrupted task's stack must be reusable as soon as it is queued. */
+    if (HostIFace->Version < HOSTINTERFACE_SCHED_STACK_VERSION ||
+        !HostIFace->h2 || !HostIFace->h2->install_boot_stack)
     {
-        int prepared = HostIFace->h2->prepare_boot_stack();
-        AROS_HOST_BARRIER
-        if (prepared < 0)
-            return FALSE;
-        if (prepared > 0)
-        {
-            sa.sa_flags |= SA_ONSTACK;
-            __atomic_store_n(&hosted_check_stack, 1, __ATOMIC_RELAXED);
-        }
+        nbug("[SMP] bootstrap does not provide a scheduler signal stack\n");
+        return FALSE;
+    }
+    prepared = HostIFace->h2->install_boot_stack();
+#else
+    if (HostIFace->Version >= HOSTINTERFACE_STACK_VERSION && HostIFace->h2)
+        prepared = HostIFace->h2->prepare_boot_stack();
+#endif
+    AROS_HOST_BARRIER
+    if (prepared < 0)
+        return FALSE;
+    if (prepared > 0)
+    {
+        sa.sa_flags |= SA_ONSTACK;
+        __atomic_store_n(&hosted_check_stack, 1, __ATOMIC_RELAXED);
     }
 #endif
 

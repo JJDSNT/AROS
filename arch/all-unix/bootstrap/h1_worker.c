@@ -120,12 +120,8 @@ static void restore_boot_stack(void)
         _Exit(EXIT_FAILURE);
 }
 
-static int prepare_boot_stack(void)
+static int install_boot_stack(void)
 {
-    const char *mode = getenv("AROS_HOSTED_H2");
-    if (!mode || (strcmp(mode, "queue") != 0 && strcmp(mode, "signal") != 0))
-        return 0;
-
     if (!map_signal_stack(&boot_stack))
         return -1;
     if (sigaltstack(&boot_stack.stack, &previous_signal_stack) != 0)
@@ -140,6 +136,15 @@ static int prepare_boot_stack(void)
     }
 
     return 1;
+}
+
+static int prepare_boot_stack(void)
+{
+    const char *mode = getenv("AROS_HOSTED_H2");
+    if (!mode || (strcmp(mode, "queue") != 0 && strcmp(mode, "signal") != 0))
+        return 0;
+
+    return install_boot_stack();
 }
 
 static int on_boot_stack(const void *address)
@@ -702,6 +707,7 @@ const struct HostedIPI Host_H2_IPI =
     .supervisor = h2_supervisor,
     .on_exit = h2_on_exit,
     .prepare_boot_stack = prepare_boot_stack,
+    .install_boot_stack = install_boot_stack,
     .on_boot_stack = on_boot_stack,
     .context_errno = h2_context_errno,
     .exec_state = h2_exec_state,

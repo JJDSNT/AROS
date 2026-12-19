@@ -72,7 +72,7 @@ void core_SysCall(int sig, regs_t *regs)
 {
     struct KernelBase *KernelBase = getKernelBase();
     struct Task *task = GET_THIS_TASK;
-#ifdef AROS_LINUX_HOSTED_IPI
+#if defined(AROS_LINUX_HOSTED_IPI) && !defined(__AROSEXEC_SMP__)
     if (__atomic_load_n(&hosted_check_stack, __ATOMIC_RELAXED))
     {
         char marker;

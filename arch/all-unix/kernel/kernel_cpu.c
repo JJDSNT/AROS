@@ -120,6 +120,14 @@ void cpu_Switch(regs_t *regs)
     int saved_errno = *context_errno(KernelBase->kb_PlatformData);
     int accounted = HostIFace->host_GetTime(task_clock, &seconds, &ns) == 0;
 
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+    if (__atomic_load_n(&hosted_check_stack, __ATOMIC_RELAXED))
+    {
+        char marker;
+        core_CheckSignalStack(&marker);
+    }
+#endif
+
     SAVEREGS(ctx, regs);
     ctx->errno_backup = saved_errno;
     task->tc_SPReg = (APTR)SP(regs);
