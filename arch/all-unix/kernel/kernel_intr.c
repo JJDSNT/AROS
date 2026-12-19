@@ -90,7 +90,11 @@ void core_SysCall(int sig, regs_t *regs)
     {
     /* A running task needs to be put into TaskReady list first. It's SC_SCHEDULE. */
     case TS_RUN:
+#if defined(__AROSEXEC_SMP__)
+        if (!FLAG_SCHEDPARK_ISSET && !core_Schedule())
+#else
         if (!core_Schedule())
+#endif
             break;
 
     /* If the task is already in some list with appropriate state, it's SC_SWITCH */
@@ -98,8 +102,16 @@ void core_SysCall(int sig, regs_t *regs)
     case TS_READY:
     case TS_WAIT:
         cpu_Switch(regs);
+#if defined(__AROSEXEC_SMP__)
+        cpu_Dispatch(regs);
+        break;
 
-    /* If the task is removed, it's simply SC_DISPATCH */
+    case TS_TOMBSTONED:
+        /* Only CPU 0 is online; the reaper cannot run before dispatch. */
+        HOSTED_EXEC_FIELD(ThisTask) = NULL;
+        __atomic_store_n(&task->tc_State, TS_INVALID, __ATOMIC_RELEASE);
+        /* Fall through */
+#endif
     case TS_INVALID:
         cpu_Dispatch(regs);
         break;

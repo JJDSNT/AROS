@@ -234,6 +234,9 @@ ULONG core_HostedAffinityCapacity(void)
 }
 unsigned int hosted_cpu_local;
 unsigned int hosted_exec_slots;
+#if defined(__AROSEXEC_SMP__)
+struct HostedExecState hosted_boot_exec;
+#endif
 
 struct HostedExecState *core_SecondaryExecState(void)
 {
@@ -629,10 +632,11 @@ static void hosted_run_bootstrap(void *arg)
         return;
 
     task->tc_State = TS_RUN;
-    SET_THIS_TASK(task);
+    /* The diagnostic task is never published to an Exec list. */
+    HOSTED_EXEC_FIELD(ThisTask) = task;
     struct AROSCPUContext *ctx = et->et_RegFrame;
     krn_HostedEnterBootstrap(ctx->regs.rsp, ctx->regs.rip, ctx->regs.rdi);
-    SET_THIS_TASK(NULL);
+    HOSTED_EXEC_FIELD(ThisTask) = NULL;
     task->tc_State = TS_READY;
     check->observed = check->observed && FindTask(NULL) == NULL &&
         IDNESTCOUNT_GET == -1 && TDNESTCOUNT_GET == -1;
@@ -974,6 +978,11 @@ int core_Start(void *libc)
         AROS_HOST_BARRIER
         if (h2 != 0)
         {
+#if defined(__AROSEXEC_SMP__)
+            hosted_ipi->close();
+            nbug("[SMP] secondary execution is disabled in this build checkpoint\n");
+            return FALSE;
+#endif
             if (h2 > 0 && HostIFace->Version >= HOSTINTERFACE_LOCAL_VERSION &&
                 hosted_ipi->supervisor && hosted_ipi->on_exit)
             {

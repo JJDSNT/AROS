@@ -19,6 +19,18 @@
 #include "exec_intern.h"
 #include "exec_util.h"
 
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+#include "exec_x86_resched.inc"
+
+void Exec_HostedRescheduleTask(struct Task *task, ULONG state, struct ExecBase *SysBase)
+{
+    Disable();
+    Exec_X86RescheduleTask(task, state, SysBase);
+    Enable();
+}
+#endif
+
+
 /****************************************************************************
 
     NAME */

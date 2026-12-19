@@ -72,12 +72,25 @@ struct Exec_PlatformData
 extern unsigned int hosted_exec_slots;
 struct HostedExecState *core_SecondaryExecState(void);
 
-/* CPU 0 keeps the legacy fields. Secondaries have private slots while
+#if defined(__AROSEXEC_SMP__)
+extern struct HostedExecState hosted_boot_exec;
+#define HOSTED_EXEC_BOOT_ThisTask hosted_boot_exec.ThisTask
+#define HOSTED_EXEC_BOOT_IDNestCnt hosted_boot_exec.IDNestCnt
+#define HOSTED_EXEC_BOOT_TDNestCnt hosted_boot_exec.TDNestCnt
+#define HOSTED_EXEC_BOOT_Quantum hosted_boot_exec.Quantum
+#define HOSTED_EXEC_BOOT_Elapsed hosted_boot_exec.Elapsed
+#define HOSTED_EXEC_BOOT_SysFlags SysBase->SysFlags
+#define HOSTED_EXEC_BOOT(field) HOSTED_EXEC_BOOT_ ## field
+#else
+#define HOSTED_EXEC_BOOT(field) SysBase->field
+#endif
+
+/* In the UP build CPU 0 uses the legacy fields. Secondaries have private slots while
  * migration is disabled. A migratable path must use single GS accesses. */
 #define HOSTED_EXEC_FIELD(field) (*({ \
     struct HostedExecState *state = __atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE) ? \
         core_SecondaryExecState() : NULL; \
-    state ? &state->field : &SysBase->field; \
+    state ? &state->field : &HOSTED_EXEC_BOOT(field); \
 }))
 #else
 #define HOSTED_EXEC_FIELD(field) (SysBase->field)
@@ -119,6 +132,49 @@ struct HostedExecState *core_SecondaryExecState(void);
 #define FLAG_SCHEDDISPATCH_ISSET        (SysBase->AttnResched & ARF_AttnDispatch)
 
 #define GET_THIS_TASK                   (HOSTED_EXEC_FIELD(ThisTask))
+#if defined(__AROSEXEC_SMP__)
+#include <aros/types/spinlock_s.h>
+
+struct Hook;
+#define TS_UNSPIN 0x10
+#define EXEC_REMTASK_NEEDSSWITCH
+void Exec_HostedRescheduleTask(struct Task *, ULONG, struct ExecBase *);
+#define krnSysCallReschedTask(task, state) Exec_HostedRescheduleTask((task), (state), SysBase)
+
+extern void Kernel_49_KrnSpinInit(spinlock_t *, void *);
+extern spinlock_t *Kernel_52_KrnSpinLock(spinlock_t *, struct Hook *, ULONG, void *);
+extern void Kernel_53_KrnSpinUnLock(spinlock_t *, void *);
+
+#define EXEC_SPINLOCK_INIT(lock) Kernel_49_KrnSpinInit((lock), NULL)
+#define EXEC_SPINLOCK_LOCK(lock, hook, mode) Kernel_52_KrnSpinLock((lock), (hook), (mode), NULL)
+#define EXEC_SPINLOCK_UNLOCK(lock) Kernel_53_KrnSpinUnLock((lock), NULL)
+#define EXEC_MEMORY_BARRIER() asm volatile("" ::: "memory")
+
+/* Private SysFlags bits for the shared scheduler. */
+#define HOSTED_SCHED_PARK (1U << 12)
+#define HOSTED_SCHED_EVICT (1U << 11)
+#define FLAG_SCHEDPARK_SET AROS_ATOMIC_OR(HOSTED_EXEC_FIELD(SysFlags), HOSTED_SCHED_PARK)
+#define FLAG_SCHEDPARK_CLEAR AROS_ATOMIC_AND(HOSTED_EXEC_FIELD(SysFlags), ~HOSTED_SCHED_PARK)
+#define FLAG_SCHEDPARK_ISSET (HOSTED_EXEC_FIELD(SysFlags) & HOSTED_SCHED_PARK)
+#define FLAG_SCHEDEVICT_SET AROS_ATOMIC_OR(HOSTED_EXEC_FIELD(SysFlags), HOSTED_SCHED_EVICT)
+#define FLAG_SCHEDEVICT_CLEAR AROS_ATOMIC_AND(HOSTED_EXEC_FIELD(SysFlags), ~HOSTED_SCHED_EVICT)
+#define FLAG_SCHEDEVICT_ISSET (HOSTED_EXEC_FIELD(SysFlags) & HOSTED_SCHED_EVICT)
+
+#define SET_THIS_TASK_LOCKED(task) do { \
+    struct Task *nextTask = (task); \
+    HOSTED_EXEC_FIELD(ThisTask) = nextTask; \
+    if (nextTask) \
+        AddHead(&PrivExecBase(SysBase)->TaskRunning, &nextTask->tc_Node); \
+} while (0)
+
+#define SET_THIS_TASK(task) do { \
+    EXEC_SPINLOCK_LOCK(&PrivExecBase(SysBase)->TaskRunningSpinLock, NULL, SPINLOCK_MODE_WRITE); \
+    SET_THIS_TASK_LOCKED(task); \
+    EXEC_SPINLOCK_UNLOCK(&PrivExecBase(SysBase)->TaskRunningSpinLock); \
+} while (0)
+#else
 #define SET_THIS_TASK(x)                (HOSTED_EXEC_FIELD(ThisTask)=(x))
+
+#endif
 
 #endif /* __EXEC_PLATFORM_H */

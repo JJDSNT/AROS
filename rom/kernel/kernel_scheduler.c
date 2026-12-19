@@ -11,10 +11,17 @@
 #include <kernel_base.h>
 #include <kernel_debug.h>
 #include <kernel_scheduler.h>
-
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+#define __AROS_KERNEL__
+#include <aros/atomic.h>
+#include "exec_intern.h"
+#include "etask.h"
+#else
 #define AROS_NO_ATOMIC_OPERATIONS
+#endif
 #include "exec_platform.h"
 
+#undef D
 #define D(x)
 
 #ifdef AROS_LINUX_HOSTED_IPI
@@ -218,23 +225,31 @@ static void hosted_stack_alert(struct Task *task, struct ExecBase *base)
 
 BOOL core_Schedule(void)
 {
-    if (__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
-        return hosted_x86_schedule();
-    return hosted_up_schedule();
+#if !defined(__AROSEXEC_SMP__)
+    if (!__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
+        return hosted_up_schedule();
+#endif
+    return hosted_x86_schedule();
 }
 
 void core_Switch(void)
 {
-    if (__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
-        hosted_x86_switch();
-    else
+#if !defined(__AROSEXEC_SMP__)
+    if (!__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
+    {
         hosted_up_switch();
+        return;
+    }
+#endif
+    hosted_x86_switch();
 }
 
 struct Task *core_Dispatch(void)
 {
+#if !defined(__AROSEXEC_SMP__)
     if (!__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
         return hosted_up_dispatch();
+#endif
 
     static BOOL reported, idle_reported;
     struct Task *task = hosted_x86_dispatch();

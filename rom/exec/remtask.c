@@ -82,10 +82,15 @@
         if (suicide == task)
         {
             DREMTASK("Removing itself");
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+            /* Unlink while the task still names its current run list. */
+            krnSysCallReschedTask(task, TS_REMOVED);
+#else
             task->tc_State = TS_REMOVED;
 #if defined(EXEC_REMTASK_NEEDSSWITCH)
             // make the scheduler detach us...
             krnSysCallSwitch();
+#endif
 #endif
         }
         else
