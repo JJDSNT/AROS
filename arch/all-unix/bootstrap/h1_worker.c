@@ -61,6 +61,9 @@ struct H1Worker
 
 static struct H1Worker worker;
 static void (*ipi_drain)(void);
+static void (*secondary_entry)(void *);
+static void *secondary_arg;
+static atomic_uint secondary_ready;
 static atomic_uint senders = H2_CLOSED;
 static struct H1CPU boot_cpu;
 static unsigned long boot_gs;
@@ -371,6 +374,8 @@ static int h1_worker(void *arg)
                 _exit(EXIT_FAILURE);
             drain_on_cpu();
         }
+        if (clean && atomic_load_explicit(&secondary_ready, memory_order_acquire))
+            secondary_entry(secondary_arg);
     }
     if (gs_active && syscall(SYS_arch_prctl, ARCH_SET_GS, previous_gs) != 0)
         clean = 0;
@@ -400,12 +405,35 @@ static int stop_worker(void)
     return result == 0;
 }
 
+/* EOF hands the worker directly to the entry point after draining IPIs. */
+static int h2_finish_secondary(void (*entry)(void *), void *arg)
+{
+    if (!worker.started || !entry)
+        return 0;
+
+    h2_close();
+    secondary_entry = entry;
+    secondary_arg = arg;
+    atomic_store_explicit(&secondary_ready, 1, memory_order_release);
+    int stopped = stop_worker();
+    if (worker.started)
+        _Exit(EXIT_FAILURE); /* The caller's entry and stack may still be in use. */
+    secondary_entry = NULL;
+    secondary_arg = NULL;
+    atomic_store_explicit(&secondary_ready, 0, memory_order_relaxed);
+
+    if (stopped)
+        fputs("[H1] cpu=1 joined; alternate stack released\n", stderr);
+    return stopped;
+}
+
 static void h1_shutdown(void)
 {
-    if (!worker.started)
+    int join_needed = worker.started;
+    if (!join_needed && !boot_gs_active)
         return;
 
-    int stopped = stop_worker();
+    int stopped = !join_needed || stop_worker();
     if (boot_gs_active)
     {
         sigset_t all;
@@ -430,7 +458,8 @@ static void h1_shutdown(void)
         fputs("[H1] secondary shutdown failed\n", stderr);
         _Exit(EXIT_FAILURE);
     }
-    fputs("[H1] cpu=1 joined; alternate stack released\n", stderr);
+    if (join_needed)
+        fputs("[H1] cpu=1 joined; alternate stack released\n", stderr);
 }
 
 static int start_worker(void)
@@ -602,5 +631,6 @@ const struct HostedIPI Host_H2_IPI =
     .context_errno = h2_context_errno,
     .exec_state = h2_exec_state,
     .eligible_cpus = h2_eligible_cpus,
+    .finish_secondary = h2_finish_secondary,
 };
 #endif

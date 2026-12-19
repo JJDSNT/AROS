@@ -418,6 +418,7 @@ static BOOL hosted_spin_test(void)
 struct HostedExecCheck
 {
     struct Task *task;
+    BOOL direct;
     BOOL observed;
 };
 
@@ -428,7 +429,7 @@ extern void krn_HostedReturnBootstrap(void);
 
 /*
  * Enter the initial task frame and return through TaskExitStub. R12 holds
- * the interrupted stack pointer across the C entry and its exit stub.
+ * the caller stack pointer across the C entry and its exit stub.
  * The IPI remains masked throughout, including on the task's stack.
  */
 asm(
@@ -456,12 +457,18 @@ asm(
 
 static void hosted_bootstrap_entry(struct HostedExecCheck *check)
 {
+    struct KernelBase *KernelBase = getKernelBase();
     struct Task *task = check->task;
     IPTR sp;
 
     asm volatile("movq %%rsp,%0" : "=r"(sp));
-    if (sp < (IPTR)task->tc_SPLower || sp >= (IPTR)task->tc_SPUpper)
+    if (sp < (IPTR)task->tc_SPLower || sp >= (IPTR)task->tc_SPUpper ||
+        KrnIsSuper() != (check->direct ? 0 : 1) || FindTask(NULL) != task)
         return;
+
+    /* Keep the nesting probe from enabling host IRQs on this CPU. */
+    if (check->direct)
+        SUPERVISOR_ENTER;
 
     Disable();
     Forbid();
@@ -481,29 +488,24 @@ static void hosted_bootstrap_entry(struct HostedExecCheck *check)
     FLAG_SCHEDQUANTUM_CLEAR;
     Permit();
     Enable();
+    if (check->direct)
+        SUPERVISOR_LEAVE;
 }
 
-AROS_UFH3(IPTR, hosted_check_exec_slots,
-    AROS_UFHA(struct IPIHook *, call, A0),
-    AROS_UFHA(APTR, object, A2),
-    AROS_UFHA(APTR, message, A1))
+static void hosted_run_bootstrap(void *arg)
 {
-    AROS_USERFUNC_INIT
+    struct HostedExecCheck *check = arg;
 
-    struct HostedExecCheck *check = (struct HostedExecCheck *)call->ih_Args[0];
-
-    (void)object;
-    (void)message;
     if (GET_THIS_TASK || IDNESTCOUNT_GET != -1 || TDNESTCOUNT_GET != -1 ||
         FLAG_SCHEDSWITCH_ISSET || FLAG_SCHEDQUANTUM_ISSET)
-        return 0;
+        return;
 
     struct Task *task = check->task;
     struct ETask *et = task->tc_UnionETask.tc_ETask;
     if (krnIPIPortThisCPU() != 1 || !(task->tc_Flags & TF_ETASK) || !et ||
         !et->et_RegFrame || !et->et_UniqueID ||
         et->et_TaskMsgPort.mp_SigTask != task || task->tc_State != TS_READY)
-        return 0;
+        return;
 
     task->tc_State = TS_RUN;
     SET_THIS_TASK(task);
@@ -513,12 +515,24 @@ AROS_UFH3(IPTR, hosted_check_exec_slots,
     task->tc_State = TS_READY;
     check->observed = check->observed && FindTask(NULL) == NULL &&
         IDNESTCOUNT_GET == -1 && TDNESTCOUNT_GET == -1;
+}
+
+AROS_UFH3(IPTR, hosted_check_exec_slots,
+    AROS_UFHA(struct IPIHook *, call, A0),
+    AROS_UFHA(APTR, object, A2),
+    AROS_UFHA(APTR, message, A1))
+{
+    AROS_USERFUNC_INIT
+
+    (void)object;
+    (void)message;
+    hosted_run_bootstrap((void *)call->ih_Args[0]);
     return 0;
 
     AROS_USERFUNC_EXIT
 }
 
-static BOOL hosted_exec_slots_test(void)
+static BOOL hosted_exec_slots_test(BOOL direct)
 {
     struct KernelBase *KernelBase = getKernelBase();
     struct Task *task = krn_CreateBootstrapTask(1, KernelBase, SysBase);
@@ -543,7 +557,7 @@ static BOOL hosted_exec_slots_test(void)
     task->tc_SPUpper = (UBYTE *)task->tc_SPLower + stack->ml_ME[0].me_Length;
     task->tc_SPReg = (APTR)((IPTR)task->tc_SPUpper & ~(IPTR)(AROS_STACKALIGN - 1));
 
-    struct HostedExecCheck check = { .task = task };
+    struct HostedExecCheck check = { .task = task, .direct = direct };
     const struct TagItem tags[] = {
         { TASKTAG_ARG1, (IPTR)&check },
         { TAG_DONE, 0 }
@@ -564,14 +578,26 @@ static BOOL hosted_exec_slots_test(void)
     IPTR arg = (IPTR)&check;
     ULONG mask = 2;
 
-    BOOL verified = krnIPICall(&hook, &mask, 1, FALSE, 1, &arg) == 1 &&
-        check.observed && boot.ThisTask == GET_THIS_TASK &&
+    BOOL ran;
+    if (direct)
+    {
+        ran = hosted_ipi->finish_secondary(hosted_run_bootstrap, &check);
+        AROS_HOST_BARRIER
+    }
+    else
+        ran = krnIPICall(&hook, &mask, 1, FALSE, 1, &arg) == 1;
+
+    BOOL verified = ran && check.observed && boot.ThisTask == GET_THIS_TASK &&
         boot.IDNestCnt == IDNESTCOUNT_GET && boot.TDNestCnt == TDNESTCOUNT_GET &&
         boot.Quantum == SCHEDQUANTUM_GET && boot.Elapsed == SCHEDELAPSED_GET &&
         boot.SysFlags == SysBase->SysFlags;
     krn_DisposeBootstrapTask(task, KernelBase, SysBase);
     if (verified)
+    {
+        if (direct)
+            nbug("[H3] secondary entered its Exec bootstrap outside the IPI handler\n");
         nbug("[H3] secondary bootstrap ran on its Exec stack; boot CPU state preserved\n");
+    }
     return verified;
 }
 
@@ -597,7 +623,9 @@ static BOOL hosted_ipi_test(void)
     __atomic_store_n(&hosted_boot_polling, 1, __ATOMIC_RELEASE);
     ULONG sent = krnIPICall(&hook, &mask, 1, FALSE, 1, &arg);
     BOOL locks_ok = sent == 1 && hosted_spin_test();
-    BOOL slots_ok = !hosted_exec_slots || hosted_exec_slots_test();
+    BOOL direct = HostIFace->Version >= HOSTINTERFACE_HANDOFF_VERSION &&
+        hosted_ipi->finish_secondary;
+    BOOL slots_ok = !hosted_exec_slots || direct || hosted_exec_slots_test(FALSE);
     ULONG parked_mask = 4;
     BOOL offline_ok = capacity <= 2 ||
         krnIPICall(&hook, &parked_mask, 1, FALSE, 1, &arg) == 0;
@@ -612,7 +640,7 @@ static BOOL hosted_ipi_test(void)
     if (krnIPICall(&hook, &mask, 1, FALSE, 1, &arg) != 0)
         return FALSE;
     nbug("[H2] shared IPI queue: synchronous call rejected after close\n");
-    return TRUE;
+    return !direct || hosted_exec_slots_test(TRUE);
 }
 #endif
 
