@@ -227,6 +227,12 @@ static const struct HostedIPI *hosted_ipi;
 static ULONG hosted_boot_polling;
 static BOOL hosted_signal_ipi;
 unsigned int hosted_cpu_local;
+unsigned int hosted_exec_slots;
+
+struct HostedExecState *core_SecondaryExecState(void)
+{
+    return hosted_ipi->exec_state();
+}
 unsigned int hosted_check_stack;
 
 void core_CheckSignalStack(const void *address)
@@ -248,6 +254,7 @@ static void hosted_stop_local_cpu(void)
 {
     struct KernelBase *KernelBase = getKernelBase();
     UKB(KernelBase)->SupervisorCount = *core_LocalSupervisor();
+    __atomic_store_n(&hosted_exec_slots, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&hosted_cpu_local, 0, __ATOMIC_RELEASE);
 }
 static void hosted_ipi_drain(void);
@@ -406,6 +413,77 @@ static BOOL hosted_spin_test(void)
     return TRUE;
 }
 
+struct HostedExecCheck
+{
+    struct Task marker;
+    BOOL observed;
+};
+
+AROS_UFH3(IPTR, hosted_check_exec_slots,
+    AROS_UFHA(struct IPIHook *, call, A0),
+    AROS_UFHA(APTR, object, A2),
+    AROS_UFHA(APTR, message, A1))
+{
+    AROS_USERFUNC_INIT
+
+    struct HostedExecCheck *check = (struct HostedExecCheck *)call->ih_Args[0];
+
+    (void)object;
+    (void)message;
+    if (GET_THIS_TASK || IDNESTCOUNT_GET != -1 || TDNESTCOUNT_GET != -1 ||
+        FLAG_SCHEDSWITCH_ISSET || FLAG_SCHEDQUANTUM_ISSET)
+        return 0;
+
+    SET_THIS_TASK(&check->marker);
+    Disable();
+    Forbid();
+    SCHEDQUANTUM_SET(7);
+    SCHEDELAPSED_SET(3);
+    FLAG_SCHEDSWITCH_SET;
+    FLAG_SCHEDQUANTUM_SET;
+    check->observed = FindTask(NULL) == &check->marker &&
+        GET_THIS_TASK == &check->marker &&
+        IDNESTCOUNT_GET == 0 && TDNESTCOUNT_GET == 0 &&
+        SCHEDQUANTUM_GET == 7 && SCHEDELAPSED_GET == 3 &&
+        FLAG_SCHEDSWITCH_ISSET && FLAG_SCHEDQUANTUM_ISSET;
+
+    SCHEDQUANTUM_SET(0);
+    SCHEDELAPSED_SET(0);
+    FLAG_SCHEDSWITCH_CLEAR;
+    FLAG_SCHEDQUANTUM_CLEAR;
+    Permit();
+    Enable();
+    SET_THIS_TASK(NULL);
+    check->observed = check->observed && FindTask(NULL) == NULL &&
+        IDNESTCOUNT_GET == -1 && TDNESTCOUNT_GET == -1;
+    return 0;
+
+    AROS_USERFUNC_EXIT
+}
+
+static BOOL hosted_exec_slots_test(void)
+{
+    const struct HostedExecState boot = {
+        .ThisTask = GET_THIS_TASK, .Quantum = SCHEDQUANTUM_GET,
+        .Elapsed = SCHEDELAPSED_GET, .SysFlags = SysBase->SysFlags,
+        .IDNestCnt = IDNESTCOUNT_GET,
+        .TDNestCnt = TDNESTCOUNT_GET
+    };
+    struct HostedExecCheck check = { 0 };
+    struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_check_exec_slots };
+    IPTR arg = (IPTR)&check;
+    ULONG mask = 2;
+
+    if (krnIPICall(&hook, &mask, 1, FALSE, 1, &arg) != 1 || !check.observed ||
+        boot.ThisTask != GET_THIS_TASK || boot.IDNestCnt != IDNESTCOUNT_GET ||
+        boot.TDNestCnt != TDNESTCOUNT_GET || boot.Quantum != SCHEDQUANTUM_GET ||
+        boot.Elapsed != SCHEDELAPSED_GET || boot.SysFlags != SysBase->SysFlags)
+        return FALSE;
+
+    nbug("[H3] secondary Exec slots verified; boot CPU state preserved\n");
+    return TRUE;
+}
+
 static BOOL hosted_ipi_test(void)
 {
     struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_ipi_roundtrip };
@@ -417,8 +495,9 @@ static BOOL hosted_ipi_test(void)
     __atomic_store_n(&hosted_boot_polling, 1, __ATOMIC_RELEASE);
     ULONG sent = krnIPICall(&hook, &mask, 1, FALSE, 1, &arg);
     BOOL locks_ok = sent == 1 && hosted_spin_test();
+    BOOL slots_ok = !hosted_exec_slots || hosted_exec_slots_test();
     __atomic_store_n(&hosted_boot_polling, 0, __ATOMIC_RELEASE);
-    if (sent != 1 || observed[0] != 1 || observed[1] != 0 || !locks_ok)
+    if (sent != 1 || observed[0] != 1 || observed[1] != 0 || !locks_ok || !slots_ok)
         return FALSE;
     nbug("[H2] shared IPI queue: synchronous round trip cpu=0 -> cpu=1 -> cpu=0\n");
     if (hosted_cpu_local)
@@ -591,6 +670,9 @@ int core_Start(void *libc)
                 AROS_HOST_BARRIER
                 *core_LocalSupervisor() = UKB(KernelBase)->SupervisorCount;
                 __atomic_store_n(&hosted_cpu_local, 1, __ATOMIC_RELEASE);
+                if (HostIFace->Version >= HOSTINTERFACE_EXEC_STATE_VERSION &&
+                    hosted_ipi->exec_state)
+                    __atomic_store_n(&hosted_exec_slots, 1, __ATOMIC_RELEASE);
             }
             hosted_signal_ipi = h2 == 2;
             if (h2 > 0 && hosted_ipi_test())

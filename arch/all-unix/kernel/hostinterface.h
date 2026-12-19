@@ -9,6 +9,9 @@
 #define HOSTINTERFACE_LOCAL_VERSION 9
 #define HOSTINTERFACE_STACK_VERSION 10
 #define HOSTINTERFACE_CONTEXT_VERSION 11
+#define HOSTINTERFACE_EXEC_STATE_VERSION 12
+
+struct HostedExecState;
 
 /* Private bootstrap transport for the experimental secondary. */
 struct HostedIPI
@@ -26,6 +29,7 @@ struct HostedIPI
     int (*prepare_boot_stack)(void);
     int (*on_boot_stack)(const void *address);
     int *(*context_errno)(void);
+    struct HostedExecState *(*exec_state)(void);
 };
 
 struct HostInterface

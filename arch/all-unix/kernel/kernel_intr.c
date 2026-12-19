@@ -43,7 +43,7 @@ void core_ExitInterrupt(regs_t *regs)
          * Do not disturb task if it's not necessary.
          * Reschedule only if switch pending flag is set. Exit otherwise.
          */
-        if (SysBase->SysFlags & SFF_AttnSwitch)
+        if (FLAG_SCHEDSWITCH_ISSET)
         {
             /* Run task scheduling sequence */
             if (core_Schedule())

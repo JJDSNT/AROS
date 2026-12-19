@@ -22,6 +22,7 @@
 
 #include "hostinterface.h"
 #include "host_cpu_affinity.h"
+#include "hosted_exec_state.h"
 
 #define H2_CLOSED (UINT_MAX ^ (UINT_MAX >> 1))
 #define H2_MASK_DEPTH 8
@@ -34,6 +35,7 @@ struct H1CPU
     unsigned int supervisor_depth;
     int *host_errno;
     stack_t alternate;
+    struct HostedExecState exec;
 };
 
 struct H1Ready
@@ -312,7 +314,8 @@ static ssize_t read_event(int fd, void *event, size_t size)
 static int h1_worker(void *arg)
 {
     const struct H1Worker *state = arg;
-    struct H1CPU cpu = { .number = 1, .host_errno = &errno };
+    struct H1CPU cpu = { .number = 1, .host_errno = &errno,
+        .exec = { .IDNestCnt = -1, .TDNestCnt = -1 } };
     unsigned long previous_gs;
     int gs_active = ipi_drain && install_cpu(&cpu, &previous_gs);
     struct GuardedSignalStack stack = { 0 };
@@ -568,6 +571,12 @@ static int *h2_context_errno(void)
     return local_cpu()->host_errno;
 }
 
+static struct HostedExecState *h2_exec_state(void)
+{
+    struct H1CPU *cpu = local_cpu();
+    return cpu->number == 0 ? NULL : &cpu->exec;
+}
+
 const struct HostedIPI Host_H2_IPI =
 {
     .start = h2_start,
@@ -583,5 +592,6 @@ const struct HostedIPI Host_H2_IPI =
     .prepare_boot_stack = prepare_boot_stack,
     .on_boot_stack = on_boot_stack,
     .context_errno = h2_context_errno,
+    .exec_state = h2_exec_state,
 };
 #endif

@@ -17,6 +17,12 @@
 
 #define D(x)
 
+#ifdef AROS_LINUX_HOSTED_IPI
+#define core_Schedule hosted_up_schedule
+#define core_Switch hosted_up_switch
+#define core_Dispatch hosted_up_dispatch
+#endif
+
 /*
  * Schedule the currently running task away. Put it into the TaskReady list
  * in some smart way. This function is subject of change and it will be probably replaced
@@ -172,3 +178,81 @@ struct Task *core_Dispatch(void)
     /* Leave interrupt and jump to the new task */
     return task;
 }
+
+
+#ifdef AROS_LINUX_HOSTED_IPI
+#undef core_Schedule
+#undef core_Switch
+#undef core_Dispatch
+
+#define __KERNEL_NOLIBBASE__
+#include <proto/kernel.h>
+#include <aros/cpu.h>
+#include <kernel_globals.h>
+
+static void hosted_stack_alert(struct Task *task, struct ExecBase *base)
+{
+    (void)task;
+    (void)base;
+    Alert(AN_StackProbe);
+}
+
+/* The shared scheduler is first exercised on CPU 0. The ordinary hosted
+ * boot keeps its existing scheduler while the SMP ownership code is gated. */
+#define core_Schedule hosted_x86_schedule
+#define core_Switch hosted_x86_switch
+#define core_Dispatch hosted_x86_dispatch
+#define Exec_StackProbe hosted_stack_alert
+#undef DEBUG
+#define DEBUG 0
+#define DSCHED(x)
+#define DEBUGCOLOR_SET
+#define DEBUGCOLOR_RESET
+#define KRN_SCHED_CPU_IN_MASK KrnCPUInMask
+/* Unix returns to its signal wait when no eligible task is ready. */
+#define KRN_SCHED_NO_REUSE_OUTGOING
+#include <kernel_x86_scheduler.inc>
+#undef core_Schedule
+#undef core_Switch
+#undef core_Dispatch
+
+BOOL core_Schedule(void)
+{
+    if (__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
+        return hosted_x86_schedule();
+    return hosted_up_schedule();
+}
+
+void core_Switch(void)
+{
+    if (__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
+        hosted_x86_switch();
+    else
+        hosted_up_switch();
+}
+
+struct Task *core_Dispatch(void)
+{
+    if (!__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
+        return hosted_up_dispatch();
+
+    static BOOL reported, idle_reported;
+    struct Task *task = hosted_x86_dispatch();
+    if (task)
+    {
+        if (!reported)
+        {
+            reported = TRUE;
+            nbug("[H3] shared x86 scheduler dispatched an Exec task on CPU 0\n");
+        }
+        if (task->tc_Flags & TF_LAUNCH)
+            AROS_UFC1NR(void, task->tc_Launch, AROS_UFCA(struct ExecBase *, SysBase, A6));
+    }
+    else if (!idle_reported)
+    {
+        idle_reported = TRUE;
+        nbug("[H3] shared x86 scheduler returned to hosted idle\n");
+    }
+    return task;
+}
+#endif

@@ -67,42 +67,58 @@ struct Exec_PlatformData
 #define HostLibBase PD(SysBase).HostLibBase
 #endif
 
+#ifdef AROS_LINUX_HOSTED_IPI
+#include <hosted_exec_state.h>
+extern unsigned int hosted_exec_slots;
+struct HostedExecState *core_SecondaryExecState(void);
+
+/* CPU 0 keeps the legacy fields. Secondaries have private slots while
+ * migration is disabled. A migratable path must use single GS accesses. */
+#define HOSTED_EXEC_FIELD(field) (*({ \
+    struct HostedExecState *state = __atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE) ? \
+        core_SecondaryExecState() : NULL; \
+    state ? &state->field : &SysBase->field; \
+}))
+#else
+#define HOSTED_EXEC_FIELD(field) (SysBase->field)
+#endif
+
 #ifdef AROS_NO_ATOMIC_OPERATIONS
-#define IDNESTCOUNT_INC                 SysBase->IDNestCnt++
-#define IDNESTCOUNT_DEC                 SysBase->IDNestCnt--
-#define TDNESTCOUNT_INC                 SysBase->TDNestCnt++
-#define TDNESTCOUNT_DEC                 SysBase->TDNestCnt--
-#define FLAG_SCHEDQUANTUM_CLEAR         SysBase->SysFlags &= ~SFF_QuantumOver
-#define FLAG_SCHEDQUANTUM_SET           SysBase->SysFlags |= SFF_QuantumOver
-#define FLAG_SCHEDSWITCH_CLEAR          SysBase->SysFlags &= ~SFF_AttnSwitch
-#define FLAG_SCHEDSWITCH_SET            SysBase->SysFlags |= SFF_AttnSwitch
+#define IDNESTCOUNT_INC                 HOSTED_EXEC_FIELD(IDNestCnt)++
+#define IDNESTCOUNT_DEC                 HOSTED_EXEC_FIELD(IDNestCnt)--
+#define TDNESTCOUNT_INC                 HOSTED_EXEC_FIELD(TDNestCnt)++
+#define TDNESTCOUNT_DEC                 HOSTED_EXEC_FIELD(TDNestCnt)--
+#define FLAG_SCHEDQUANTUM_CLEAR         HOSTED_EXEC_FIELD(SysFlags) &= ~SFF_QuantumOver
+#define FLAG_SCHEDQUANTUM_SET           HOSTED_EXEC_FIELD(SysFlags) |= SFF_QuantumOver
+#define FLAG_SCHEDSWITCH_CLEAR          HOSTED_EXEC_FIELD(SysFlags) &= ~SFF_AttnSwitch
+#define FLAG_SCHEDSWITCH_SET            HOSTED_EXEC_FIELD(SysFlags) |= SFF_AttnSwitch
 #define FLAG_SCHEDDISPATCH_CLEAR        SysBase->AttnResched &= ~ARF_AttnDispatch
 #define FLAG_SCHEDDISPATCH_SET          SysBase->AttnResched |= ARF_AttnDispatch
 #else
-#define IDNESTCOUNT_INC                 AROS_ATOMIC_INC(SysBase->IDNestCnt)
-#define IDNESTCOUNT_DEC                 AROS_ATOMIC_DEC(SysBase->IDNestCnt)
-#define TDNESTCOUNT_INC                 AROS_ATOMIC_INC(SysBase->TDNestCnt)
-#define TDNESTCOUNT_DEC                 AROS_ATOMIC_DEC(SysBase->TDNestCnt)
-#define FLAG_SCHEDQUANTUM_CLEAR         AROS_ATOMIC_AND(SysBase->SysFlags, ~SFF_QuantumOver)
-#define FLAG_SCHEDQUANTUM_SET           AROS_ATOMIC_OR(SysBase->SysFlags, SFF_QuantumOver)
-#define FLAG_SCHEDSWITCH_CLEAR          AROS_ATOMIC_AND(SysBase->SysFlags, ~SFF_AttnSwitch)
-#define FLAG_SCHEDSWITCH_SET            AROS_ATOMIC_OR(SysBase->SysFlags, SFF_AttnSwitch)
+#define IDNESTCOUNT_INC                 AROS_ATOMIC_INC(HOSTED_EXEC_FIELD(IDNestCnt))
+#define IDNESTCOUNT_DEC                 AROS_ATOMIC_DEC(HOSTED_EXEC_FIELD(IDNestCnt))
+#define TDNESTCOUNT_INC                 AROS_ATOMIC_INC(HOSTED_EXEC_FIELD(TDNestCnt))
+#define TDNESTCOUNT_DEC                 AROS_ATOMIC_DEC(HOSTED_EXEC_FIELD(TDNestCnt))
+#define FLAG_SCHEDQUANTUM_CLEAR         AROS_ATOMIC_AND(HOSTED_EXEC_FIELD(SysFlags), ~SFF_QuantumOver)
+#define FLAG_SCHEDQUANTUM_SET           AROS_ATOMIC_OR(HOSTED_EXEC_FIELD(SysFlags), SFF_QuantumOver)
+#define FLAG_SCHEDSWITCH_CLEAR          AROS_ATOMIC_AND(HOSTED_EXEC_FIELD(SysFlags), ~SFF_AttnSwitch)
+#define FLAG_SCHEDSWITCH_SET            AROS_ATOMIC_OR(HOSTED_EXEC_FIELD(SysFlags), SFF_AttnSwitch)
 #define FLAG_SCHEDDISPATCH_CLEAR        AROS_ATOMIC_AND(SysBase->AttnResched, ~ARF_AttnDispatch)
 #define FLAG_SCHEDDISPATCH_SET          AROS_ATOMIC_OR(SysBase->AttnResched, ARF_AttnDispatch)
 #endif
-#define SCHEDQUANTUM_SET(val)           (SysBase->Quantum=(val))
-#define SCHEDQUANTUM_GET                (SysBase->Quantum)
-#define SCHEDELAPSED_SET(val)           (SysBase->Elapsed=(val))
-#define SCHEDELAPSED_GET                (SysBase->Elapsed)
-#define IDNESTCOUNT_GET                 (SysBase->IDNestCnt)
-#define IDNESTCOUNT_SET(val)            (SysBase->IDNestCnt=(val))
-#define TDNESTCOUNT_GET                 (SysBase->TDNestCnt)
-#define TDNESTCOUNT_SET(val)            (SysBase->TDNestCnt=(val))
-#define FLAG_SCHEDQUANTUM_ISSET         (SysBase->SysFlags & SFF_QuantumOver)
-#define FLAG_SCHEDSWITCH_ISSET          (SysBase->SysFlags & SFF_AttnSwitch)
+#define SCHEDQUANTUM_SET(val)           (HOSTED_EXEC_FIELD(Quantum)=(val))
+#define SCHEDQUANTUM_GET                (HOSTED_EXEC_FIELD(Quantum))
+#define SCHEDELAPSED_SET(val)           (HOSTED_EXEC_FIELD(Elapsed)=(val))
+#define SCHEDELAPSED_GET                (HOSTED_EXEC_FIELD(Elapsed))
+#define IDNESTCOUNT_GET                 (HOSTED_EXEC_FIELD(IDNestCnt))
+#define IDNESTCOUNT_SET(val)            (HOSTED_EXEC_FIELD(IDNestCnt)=(val))
+#define TDNESTCOUNT_GET                 (HOSTED_EXEC_FIELD(TDNestCnt))
+#define TDNESTCOUNT_SET(val)            (HOSTED_EXEC_FIELD(TDNestCnt)=(val))
+#define FLAG_SCHEDQUANTUM_ISSET         (HOSTED_EXEC_FIELD(SysFlags) & SFF_QuantumOver)
+#define FLAG_SCHEDSWITCH_ISSET          (HOSTED_EXEC_FIELD(SysFlags) & SFF_AttnSwitch)
 #define FLAG_SCHEDDISPATCH_ISSET        (SysBase->AttnResched & ARF_AttnDispatch)
 
-#define GET_THIS_TASK                   (SysBase->ThisTask)
-#define SET_THIS_TASK(x)                (SysBase->ThisTask=(x))
+#define GET_THIS_TASK                   (HOSTED_EXEC_FIELD(ThisTask))
+#define SET_THIS_TASK(x)                (HOSTED_EXEC_FIELD(ThisTask)=(x))
 
 #endif /* __EXEC_PLATFORM_H */
