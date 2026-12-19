@@ -21,6 +21,12 @@
 
 #if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
 #include "exec_x86_resched.inc"
+#include "exec_x86_affinity.inc"
+
+BOOL Exec_HostedPrepareAffinity(struct ExecBase *SysBase)
+{
+    return Exec_X86PrepareAffinity(SysBase);
+}
 
 void Exec_HostedRescheduleTask(struct Task *task, ULONG state, struct ExecBase *SysBase)
 {

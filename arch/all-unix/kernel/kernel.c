@@ -270,7 +270,7 @@ static void hosted_ipi_drain(void);
 
 ULONG krnIPIPortThisCPU(void)
 {
-    return hosted_ipi->cpu();
+    return hosted_ipi ? hosted_ipi->cpu() : 0;
 }
 
 BOOL krnIPIPortAcquireTarget(ULONG cpu)
@@ -826,6 +826,10 @@ static BOOL hosted_ipi_test(void)
 }
 #endif
 
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+extern BOOL Exec_HostedPrepareAffinity(struct ExecBase *SysBase);
+#endif
+
 int core_Start(void *libc)
 {
     struct KernelBase *KernelBase = getKernelBase();
@@ -1018,6 +1022,15 @@ int core_Start(void *libc)
             return FALSE;
         }
     }
+#endif
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+    __atomic_store_n(&hosted_affinity_capacity, 1, __ATOMIC_RELEASE);
+    if (!Exec_HostedPrepareAffinity(SysBase))
+    {
+        nbug("[SMP] could not initialize boot CPU affinity\n");
+        return FALSE;
+    }
+    nbug("[SMP] Exec scheduler affinity active on one online CPU\n");
 #endif
     return TRUE;
 }

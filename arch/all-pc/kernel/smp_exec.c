@@ -21,63 +21,11 @@
 #include "etask.h"
 
 
-/* Pin a task that predates CPU affinity to the boot CPU */
-static BOOL cpu_AssignBootMask(struct Task *task)
-{
-    struct IntETask *iet;
-    void *aff;
-
-    if (!task || !(task->tc_Flags & TF_ETASK) || !task->tc_UnionETask.tc_ETask)
-        return TRUE;
-
-    iet = IntETask(task->tc_UnionETask.tc_ETask);
-    if (iet->iet_CpuAffinity)
-        return TRUE;
-
-    if (!(aff = KrnAllocCPUMask()))
-    {
-        bug("[Kernel:SMP] no memory for task affinity masks - staying on one CPU\n");
-        return FALSE;
-    }
-    KrnGetCPUMask(0, aff);
-    iet->iet_CpuAffinity = aff;
-
-    return TRUE;
-}
+#include "exec_x86_affinity.inc"
 
 void cpu_PrepareExec(struct ExecBase *SysBase)
 {
-    struct Task *currentTask;
-    void *SystemCPUMask;
-    
-    /*
-     * Setup the available CPU Mask in ExecBase,
-     * and mark the boot CPU as available
-    */
-    SystemCPUMask = KrnAllocCPUMask();
-    KrnGetCPUMask(0, SystemCPUMask);
-
-    PrivExecBase(SysBase)->CPUMask = SystemCPUMask;
-
-    /*
-     * make sure all current tasks have affinity masks. A NULL mask is
-     * invalid, so affinity is only switched on once every one has one.
-     */
-    if (!cpu_AssignBootMask(FindTask(NULL)))
-        return;
-
-    ForeachNode(&SysBase->TaskReady, currentTask)
-    {
-        if (!cpu_AssignBootMask(currentTask))
-            return;
-    }
-    ForeachNode(&SysBase->TaskWait, currentTask)
-    {
-        if (!cpu_AssignBootMask(currentTask))
-            return;
-    }
-
-    PrivExecBase(SysBase)->IntFlags |= EXECF_CPUAffinity;
+    Exec_X86PrepareAffinity(SysBase);
 }
 
 /* Runs on the core itself: the control registers are per core */

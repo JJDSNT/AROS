@@ -12,7 +12,7 @@
 #include <kernel_cpumask.h>
 
 #define KRN_SPINLOCK_ATOMICS
-#define krnSpinEnabled() (core_HostedAffinityCapacity() != 0)
+#define krnSpinEnabled() (core_HostedAffinityCapacity() > 1)
 #define krnSpinIsSuper() core_HostedSpinIsSuper()
 #define krnSpinThisTask() core_HostedSpinThisTask()
 
