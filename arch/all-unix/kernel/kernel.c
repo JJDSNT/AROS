@@ -419,6 +419,7 @@ struct HostedExecCheck
 {
     struct Task *task;
     BOOL direct;
+    BOOL live;
     BOOL observed;
 };
 
@@ -465,6 +466,16 @@ static void hosted_bootstrap_entry(struct HostedExecCheck *check)
     if (sp < (IPTR)task->tc_SPLower || sp >= (IPTR)task->tc_SPUpper ||
         KrnIsSuper() != (check->direct ? 0 : 1) || FindTask(NULL) != task)
         return;
+
+    if (check->live)
+    {
+        struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_ipi_check };
+        ULONG boot_mask = 1;
+        ULONG observed = (ULONG)-1;
+        IPTR arg = (IPTR)&observed;
+        if (krnIPICall(&hook, &boot_mask, 1, FALSE, 1, &arg) != 1 || observed != 0)
+            return;
+    }
 
     /* Keep the nesting probe from enabling host IRQs on this CPU. */
     if (check->direct)
@@ -532,7 +543,7 @@ AROS_UFH3(IPTR, hosted_check_exec_slots,
     AROS_USERFUNC_EXIT
 }
 
-static BOOL hosted_exec_slots_test(BOOL direct)
+static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL live)
 {
     struct KernelBase *KernelBase = getKernelBase();
     struct Task *task = krn_CreateBootstrapTask(1, KernelBase, SysBase);
@@ -557,7 +568,7 @@ static BOOL hosted_exec_slots_test(BOOL direct)
     task->tc_SPUpper = (UBYTE *)task->tc_SPLower + stack->ml_ME[0].me_Length;
     task->tc_SPReg = (APTR)((IPTR)task->tc_SPUpper & ~(IPTR)(AROS_STACKALIGN - 1));
 
-    struct HostedExecCheck check = { .task = task, .direct = direct };
+    struct HostedExecCheck check = { .task = task, .direct = run != NULL, .live = live };
     const struct TagItem tags[] = {
         { TASKTAG_ARG1, (IPTR)&check },
         { TAG_DONE, 0 }
@@ -579,9 +590,9 @@ static BOOL hosted_exec_slots_test(BOOL direct)
     ULONG mask = 2;
 
     BOOL ran;
-    if (direct)
+    if (run)
     {
-        ran = hosted_ipi->finish_secondary(hosted_run_bootstrap, &check);
+        ran = run(hosted_run_bootstrap, &check);
         AROS_HOST_BARRIER
     }
     else
@@ -594,8 +605,10 @@ static BOOL hosted_exec_slots_test(BOOL direct)
     krn_DisposeBootstrapTask(task, KernelBase, SysBase);
     if (verified)
     {
-        if (direct)
+        if (run)
             nbug("[H3] secondary entered its Exec bootstrap outside the IPI handler\n");
+        if (live)
+            nbug("[H3] secondary called CPU 0 from its Exec bootstrap stack\n");
         nbug("[H3] secondary bootstrap ran on its Exec stack; boot CPU state preserved\n");
     }
     return verified;
@@ -625,12 +638,28 @@ static BOOL hosted_ipi_test(void)
     BOOL locks_ok = sent == 1 && hosted_spin_test();
     BOOL direct = HostIFace->Version >= HOSTINTERFACE_HANDOFF_VERSION &&
         hosted_ipi->finish_secondary;
-    BOOL slots_ok = !hosted_exec_slots || direct || hosted_exec_slots_test(FALSE);
+    BOOL live = HostIFace->Version >= HOSTINTERFACE_LIVE_HANDOFF_VERSION &&
+        hosted_ipi->run_secondary;
+    BOOL slots_ok = !hosted_exec_slots || direct || hosted_exec_slots_test(NULL, FALSE);
+    BOOL first_roundtrip = sent == 1 && observed[0] == 1 && observed[1] == 0;
+    BOOL retained = TRUE;
+    if (live && first_roundtrip && locks_ok)
+    {
+        retained = hosted_exec_slots_test(hosted_ipi->run_secondary, TRUE);
+        if (retained)
+        {
+            observed[0] = observed[1] = (ULONG)-1;
+            retained = krnIPICall(&hook, &mask, 1, FALSE, 1, &arg) == 1 &&
+                observed[0] == 1 && observed[1] == 0;
+            if (retained)
+                nbug("[H3] bootstrap handoff preserved the bidirectional IPI endpoint\n");
+        }
+    }
     ULONG parked_mask = 4;
     BOOL offline_ok = capacity <= 2 ||
         krnIPICall(&hook, &parked_mask, 1, FALSE, 1, &arg) == 0;
     __atomic_store_n(&hosted_boot_polling, 0, __ATOMIC_RELEASE);
-    if (sent != 1 || observed[0] != 1 || observed[1] != 0 || !locks_ok || !slots_ok || !offline_ok)
+    if (!first_roundtrip || !locks_ok || !slots_ok || !offline_ok || !retained)
         return FALSE;
     nbug("[H2] shared IPI queue: synchronous round trip cpu=0 -> cpu=1 -> cpu=0\n");
     if (hosted_cpu_local)
@@ -640,7 +669,7 @@ static BOOL hosted_ipi_test(void)
     if (krnIPICall(&hook, &mask, 1, FALSE, 1, &arg) != 0)
         return FALSE;
     nbug("[H2] shared IPI queue: synchronous call rejected after close\n");
-    return !direct || hosted_exec_slots_test(TRUE);
+    return live || !direct || hosted_exec_slots_test(hosted_ipi->finish_secondary, FALSE);
 }
 #endif
 

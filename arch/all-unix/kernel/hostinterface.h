@@ -12,6 +12,7 @@
 #define HOSTINTERFACE_EXEC_STATE_VERSION 12
 #define HOSTINTERFACE_TOPOLOGY_VERSION 13
 #define HOSTINTERFACE_HANDOFF_VERSION 14
+#define HOSTINTERFACE_LIVE_HANDOFF_VERSION 15
 
 struct HostedExecState;
 
@@ -34,6 +35,7 @@ struct HostedIPI
     struct HostedExecState *(*exec_state)(void);
     unsigned int (*eligible_cpus)(void);
     int (*finish_secondary)(void (*entry)(void *), void *arg);
+    int (*run_secondary)(void (*entry)(void *), void *arg);
 };
 
 struct HostInterface

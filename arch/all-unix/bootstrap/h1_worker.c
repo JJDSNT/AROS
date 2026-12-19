@@ -63,7 +63,8 @@ static struct H1Worker worker;
 static void (*ipi_drain)(void);
 static void (*secondary_entry)(void *);
 static void *secondary_arg;
-static atomic_uint secondary_ready;
+enum SecondaryRequest { SECONDARY_IDLE, SECONDARY_RUN, SECONDARY_FINISH };
+static atomic_uint secondary_request;
 static atomic_uint senders = H2_CLOSED;
 static struct H1CPU boot_cpu;
 static unsigned long boot_gs;
@@ -249,6 +250,22 @@ static void h2_release(unsigned int cpu)
     atomic_fetch_sub_explicit(&senders, 1, memory_order_release);
 }
 
+static void notify_secondary(void)
+{
+    int saved_errno = errno;
+    char byte = 0;
+    ssize_t written;
+
+    do
+        written = write(worker.stop[1], &byte, sizeof(byte));
+    while (written < 0 && errno == EINTR);
+
+    /* A full pipe already has a notification waiting for the target. */
+    if (written < 0 && errno != EAGAIN)
+        _Exit(EXIT_FAILURE);
+    errno = saved_errno;
+}
+
 static void h2_wake(unsigned int cpu)
 {
     int saved_errno = errno;
@@ -262,20 +279,8 @@ static void h2_wake(unsigned int cpu)
     }
 
     /* The pipe transport uses the boot CPU's cooperative drain path. */
-    if (cpu == 0)
-        return;
-
-    char byte = 0;
-    ssize_t written;
-
-    do
-        written = write(worker.stop[1], &byte, sizeof(byte));
-    while (written < 0 && errno == EINTR);
-
-    /* A full pipe already has a notification waiting for the target. */
-    if (written < 0 && errno != EAGAIN)
-        _Exit(EXIT_FAILURE);
-    errno = saved_errno;
+    if (cpu != 0)
+        notify_secondary();
 }
 
 static unsigned int h2_disable(void)
@@ -365,7 +370,15 @@ static int h1_worker(void *arg)
         {
             count = read_event(state->stop[0], events, sizeof(events));
             if (count > 0 && ipi_drain)
-                drain_on_cpu();
+            {
+                if (atomic_load_explicit(&secondary_request, memory_order_acquire) == SECONDARY_RUN)
+                {
+                    secondary_entry(secondary_arg);
+                    atomic_store_explicit(&secondary_request, SECONDARY_IDLE, memory_order_release);
+                }
+                if (!ipi_participant)
+                    drain_on_cpu();
+            }
         } while (count > 0 && ipi_drain);
         clean = count == 0;
         if (ipi_participant)
@@ -374,7 +387,7 @@ static int h1_worker(void *arg)
                 _exit(EXIT_FAILURE);
             drain_on_cpu();
         }
-        if (clean && atomic_load_explicit(&secondary_ready, memory_order_acquire))
+        if (clean && atomic_load_explicit(&secondary_request, memory_order_acquire) == SECONDARY_FINISH)
             secondary_entry(secondary_arg);
     }
     if (gs_active && syscall(SYS_arch_prctl, ARCH_SET_GS, previous_gs) != 0)
@@ -405,6 +418,33 @@ static int stop_worker(void)
     return result == 0;
 }
 
+/* The boot thread submits one bounded entry and retains the worker until it returns. */
+static int h2_run_secondary(void (*entry)(void *), void *arg)
+{
+    if (h2_cpu() != 0 || !entry || !h2_acquire(1))
+        return 0;
+
+    secondary_entry = entry;
+    secondary_arg = arg;
+    atomic_store_explicit(&secondary_request, SECONDARY_RUN, memory_order_release);
+    notify_secondary();
+    while (atomic_load_explicit(&secondary_request, memory_order_acquire) != SECONDARY_IDLE)
+    {
+        if (!ipi_signal)
+        {
+            unsigned int flags = h2_disable();
+            drain_on_cpu();
+            h2_restore(flags);
+        }
+        sched_yield();
+    }
+
+    secondary_entry = NULL;
+    secondary_arg = NULL;
+    h2_release(1);
+    return 1;
+}
+
 /* EOF hands the worker directly to the entry point after draining IPIs. */
 static int h2_finish_secondary(void (*entry)(void *), void *arg)
 {
@@ -414,13 +454,13 @@ static int h2_finish_secondary(void (*entry)(void *), void *arg)
     h2_close();
     secondary_entry = entry;
     secondary_arg = arg;
-    atomic_store_explicit(&secondary_ready, 1, memory_order_release);
+    atomic_store_explicit(&secondary_request, SECONDARY_FINISH, memory_order_release);
     int stopped = stop_worker();
     if (worker.started)
         _Exit(EXIT_FAILURE); /* The caller's entry and stack may still be in use. */
     secondary_entry = NULL;
     secondary_arg = NULL;
-    atomic_store_explicit(&secondary_ready, 0, memory_order_relaxed);
+    atomic_store_explicit(&secondary_request, SECONDARY_IDLE, memory_order_relaxed);
 
     if (stopped)
         fputs("[H1] cpu=1 joined; alternate stack released\n", stderr);
@@ -632,5 +672,6 @@ const struct HostedIPI Host_H2_IPI =
     .exec_state = h2_exec_state,
     .eligible_cpus = h2_eligible_cpus,
     .finish_secondary = h2_finish_secondary,
+    .run_secondary = h2_run_secondary,
 };
 #endif
