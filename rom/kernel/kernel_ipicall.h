@@ -29,6 +29,12 @@
                                         own data, for a port that sets them up
                                         before exec's allocator can be used
         KRN_IPIF_CALL                   the pending bit that means "calls"
+        KRN_IPICALL_ADMISSION           optional target lifetime protection
+        BOOL krnIPIPortAcquireTarget(ULONG cpu)
+                                        try to admit a publisher; callable
+                                        with interrupts masked
+        void krnIPIPortReleaseTarget(ULONG cpu)
+                                        publication and the wakeup are done
         ULONG krnIPIPortThisCPU(void)   the number of the calling CPU
         void krnIPIPortRaise(ULONG cpu, ULONG bits)
                                         interrupt that CPU; bits are the

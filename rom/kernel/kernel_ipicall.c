@@ -16,6 +16,11 @@
 
 #if defined(KRN_IPICALL)
 
+#if !defined(KRN_IPICALL_ADMISSION)
+#define krnIPIPortAcquireTarget(cpu) ((void)(cpu), TRUE)
+#define krnIPIPortReleaseTarget(cpu) ((void)(cpu))
+#endif
+
 /* Calls a CPU can have on their way to other CPUs at one time */
 #define KRN_IPICALL_POOL    64
 
@@ -121,7 +126,7 @@ void krnIPICallInit(ULONG cpus)
     }
 }
 
-void krnIPIPost(ULONG cpu, ULONG bits)
+static void krnIPIPostAdmitted(ULONG cpu, ULONG bits)
 {
     struct KrnIPICPU *kcp = krnIPIData(cpu);
     ULONG old;
@@ -140,6 +145,15 @@ void krnIPIPost(ULONG cpu, ULONG bits)
         krnIPIPortRaise(cpu, bits & ~old);
 }
 
+void krnIPIPost(ULONG cpu, ULONG bits)
+{
+    if (!krnIPIPortAcquireTarget(cpu))
+        return;
+
+    krnIPIPostAdmitted(cpu, bits);
+    krnIPIPortReleaseTarget(cpu);
+}
+
 ULONG krnIPIAck(ULONG bits)
 {
     struct KrnIPICPU *kcp = krnIPIData(krnIPIPortThisCPU());
@@ -156,7 +170,8 @@ ULONG krnIPIAck(ULONG bits)
  * IPI meanwhile runs its own calls, or two such CPUs that call each other
  * would wait for each other for ever.
  */
-static struct KrnIPICall *krnIPICallAlloc(void)
+/* A returned slot holds admission through queue publication and wakeup. */
+static struct KrnIPICall *krnIPICallAlloc(ULONG target)
 {
     for (;;)
     {
@@ -164,19 +179,24 @@ static struct KrnIPICall *krnIPICallAlloc(void)
         struct KrnIPICPU *kcp = krnIPIData(krnIPIPortThisCPU());
         struct KrnIPICall *call = NULL;
 
-        if (kcp)
+        if (!kcp || !krnIPIPortAcquireTarget(target))
         {
-            if (!kcp->kcp_Free)
-                kcp->kcp_Free = __atomic_exchange_n(&kcp->kcp_Returned, NULL, __ATOMIC_ACQUIRE);
-
-            call = kcp->kcp_Free;
-            if (call)
-                kcp->kcp_Free = call->kic_Next;
+            krnIPIPortIntrRestore(flags);
+            return NULL;
         }
+
+        if (!kcp->kcp_Free)
+            kcp->kcp_Free = __atomic_exchange_n(&kcp->kcp_Returned, NULL, __ATOMIC_ACQUIRE);
+
+        call = kcp->kcp_Free;
+        if (call)
+            kcp->kcp_Free = call->kic_Next;
+        else
+            krnIPIPortReleaseTarget(target);
 
         krnIPIPortIntrRestore(flags);
 
-        if (call || !kcp)
+        if (call)
             return call;
 
         if (krnIPIPortCanServe())
@@ -203,7 +223,7 @@ ULONG krnIPICall(struct Hook *hook, const ULONG *mask, ULONG words, BOOL async, 
             continue;
         if (!(target = krnIPIData(cpu)))
             continue;
-        if (!(call = krnIPICallAlloc()))
+        if (!(call = krnIPICallAlloc(cpu)))
             continue;
 
         call->kic_Hook.ih_Hook.h_Entry = hook->h_Entry;
@@ -226,7 +246,8 @@ ULONG krnIPICall(struct Hook *hook, const ULONG *mask, ULONG words, BOOL async, 
         __atomic_store_n(&call->kic_State, (state & ~3UL) | KIC_QUEUED, __ATOMIC_RELEASE);
 
         krnIPIPush(&target->kcp_Queue, call);
-        krnIPIPost(cpu, KRN_IPIF_CALL);
+        krnIPIPostAdmitted(cpu, KRN_IPIF_CALL);
+        krnIPIPortReleaseTarget(cpu);
         sent++;
     }
 

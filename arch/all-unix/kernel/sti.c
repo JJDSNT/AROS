@@ -15,7 +15,7 @@ AROS_LH0(void, KrnSti,
 {
     AROS_LIBFUNC_INIT
 
-    if (!UKB(KernelBase)->SupervisorCount)
+    if (!SUPERVISOR_COUNT(KernelBase))
     {
         if (KernelBase->kb_PlatformData->iface)
         {

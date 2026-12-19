@@ -54,13 +54,14 @@ extern void  cocoa_runloop_step(void);
  */
 #if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
 extern int Host_H1_Start(void);
+extern const struct HostedIPI Host_H2_IPI;
 #endif
 
 static struct HostInterface _HostIFace =
 {
     AROS_ARCHITECTURE,
 #if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
-    HOSTINTERFACE_H1_VERSION,
+    HOSTINTERFACE_STACK_VERSION,
 #else
     HOSTINTERFACE_VERSION,
 #endif
@@ -96,6 +97,7 @@ static struct HostInterface _HostIFace =
     NULL,
 #if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
     .h1_start = Host_H1_Start,
+    .h2 = &Host_H2_IPI,
 #endif
 #endif
 };

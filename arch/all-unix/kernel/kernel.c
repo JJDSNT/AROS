@@ -12,6 +12,7 @@
 #include <hardware/intbits.h>
 #include <proto/exec.h>
 #include <proto/hostlib.h>
+#include <proto/kernel.h>
 
 #define timeval sys_timeval
 
@@ -26,6 +27,7 @@
 #include "kernel_interrupts.h"
 #include "kernel_scheduler.h"
 #include "kernel_unix.h"
+#include <kernel_ipicall.h>
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -156,7 +158,7 @@ static void core_IRQ(int sig, regs_t *sc)
     if (sig < IRQ_COUNT)
         krnRunIRQHandlers(KernelBase, sig);
 
-    if (UKB(KernelBase)->SupervisorCount == 1)
+    if (SUPERVISOR_COUNT(KernelBase) == 1)
         core_ExitInterrupt(sc);
 
     SUPERVISOR_LEAVE;
@@ -216,6 +218,159 @@ static const char *kernel_functions[] =
  * At this point we are starting up interrupt subsystem.
  * We have hostlib.resource and can use it in order to pick up all needed host OS functions.
  */
+#ifdef AROS_LINUX_HOSTED_IPI
+static const struct HostedIPI *hosted_ipi;
+static ULONG hosted_boot_polling;
+static BOOL hosted_signal_ipi;
+unsigned int hosted_cpu_local;
+unsigned int hosted_check_stack;
+
+void core_CheckSignalStack(const void *address)
+{
+    if (!__atomic_exchange_n(&hosted_check_stack, 0, __ATOMIC_RELAXED))
+        return;
+    if (HostIFace->h2->on_boot_stack(address))
+        nbug("[H3] Exec syscall uses the boot CPU alternate stack\n");
+    else
+        nbug("[H3] Exec syscall missed the boot CPU alternate stack\n");
+}
+
+unsigned int *core_LocalSupervisor(void)
+{
+    return hosted_ipi->supervisor();
+}
+
+static void hosted_stop_local_cpu(void)
+{
+    struct KernelBase *KernelBase = getKernelBase();
+    UKB(KernelBase)->SupervisorCount = *core_LocalSupervisor();
+    __atomic_store_n(&hosted_cpu_local, 0, __ATOMIC_RELEASE);
+}
+static void hosted_ipi_drain(void);
+
+ULONG krnIPIPortThisCPU(void)
+{
+    return hosted_ipi->cpu();
+}
+
+BOOL krnIPIPortAcquireTarget(ULONG cpu)
+{
+    return hosted_ipi &&
+        (cpu != 0 || __atomic_load_n(&hosted_boot_polling, __ATOMIC_ACQUIRE)) &&
+        hosted_ipi->acquire(cpu);
+}
+
+void krnIPIPortReleaseTarget(ULONG cpu)
+{
+    hosted_ipi->release(cpu);
+}
+
+void krnIPIPortRaise(ULONG cpu, ULONG bits)
+{
+    (void)bits;
+    hosted_ipi->wake(cpu);
+}
+
+ULONG krnIPIPortIntrDisable(void)
+{
+    return hosted_ipi->disable();
+}
+
+void krnIPIPortIntrRestore(ULONG flags)
+{
+    hosted_ipi->restore(flags);
+}
+
+BOOL krnIPIPortCanServe(void)
+{
+    return !hosted_signal_ipi &&
+        __atomic_load_n(&hosted_boot_polling, __ATOMIC_ACQUIRE) &&
+        krnIPIPortThisCPU() == 0;
+}
+
+void krnIPIPortServe(void)
+{
+    struct KernelBase *KernelBase = getKernelBase();
+    ULONG flags = krnIPIPortIntrDisable();
+    SUPERVISOR_ENTER;
+    hosted_ipi_drain();
+    SUPERVISOR_LEAVE;
+    krnIPIPortIntrRestore(flags);
+}
+
+static void hosted_ipi_drain(void)
+{
+    if (krnIPIAck(KRN_IPIF_CALL))
+        krnIPICallDrain();
+}
+
+AROS_UFH3(IPTR, hosted_ipi_check,
+    AROS_UFHA(struct IPIHook *, call, A0),
+    AROS_UFHA(APTR, object, A2),
+    AROS_UFHA(APTR, message, A1))
+{
+    AROS_USERFUNC_INIT
+
+    (void)object;
+    (void)message;
+    struct KernelBase *KernelBase = getKernelBase();
+    ULONG *observed = (ULONG *)call->ih_Args[0];
+    if (!hosted_cpu_local || KrnIsSuper() == 1)
+        *observed = krnIPIPortThisCPU();
+    return 0;
+
+    AROS_USERFUNC_EXIT
+}
+
+AROS_UFH3(IPTR, hosted_ipi_roundtrip,
+    AROS_UFHA(struct IPIHook *, call, A0),
+    AROS_UFHA(APTR, object, A2),
+    AROS_UFHA(APTR, message, A1))
+{
+    AROS_USERFUNC_INIT
+
+    struct Hook reply = { .h_Entry = (HOOKFUNC)hosted_ipi_check };
+    ULONG mask = 1;
+    ULONG *observed = (ULONG *)call->ih_Args[0];
+    IPTR arg = (IPTR)&observed[1];
+
+    (void)object;
+    (void)message;
+    struct KernelBase *KernelBase = getKernelBase();
+    if (!hosted_cpu_local || KrnIsSuper() == 1)
+        observed[0] = krnIPIPortThisCPU();
+    if (krnIPICall(&reply, &mask, 1, FALSE, 1, &arg) != 1)
+        observed[1] = (ULONG)-1;
+    return 0;
+
+    AROS_USERFUNC_EXIT
+}
+
+static BOOL hosted_ipi_test(void)
+{
+    struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_ipi_roundtrip };
+    ULONG mask = 2;
+    ULONG observed[2] = { (ULONG)-1, (ULONG)-1 };
+    IPTR arg = (IPTR)observed;
+
+    krnIPICallInit(2);
+    __atomic_store_n(&hosted_boot_polling, 1, __ATOMIC_RELEASE);
+    ULONG sent = krnIPICall(&hook, &mask, 1, FALSE, 1, &arg);
+    __atomic_store_n(&hosted_boot_polling, 0, __ATOMIC_RELEASE);
+    if (sent != 1 || observed[0] != 1 || observed[1] != 0)
+        return FALSE;
+    nbug("[H2] shared IPI queue: synchronous round trip cpu=0 -> cpu=1 -> cpu=0\n");
+    if (hosted_cpu_local)
+        nbug("[H3] kernel supervisor depth verified on both CPUs\n");
+
+    hosted_ipi->close();
+    if (krnIPICall(&hook, &mask, 1, FALSE, 1, &arg) != 0)
+        return FALSE;
+    nbug("[H2] shared IPI queue: synchronous call rejected after close\n");
+    return TRUE;
+}
+#endif
+
 int core_Start(void *libc)
 {
     struct KernelBase *KernelBase = getKernelBase();
@@ -267,6 +422,20 @@ int core_Start(void *libc)
 #endif
     SIGEMPTYSET(&sa.sa_mask);
     sa.sa_flags = SA_RESTART;
+#ifdef AROS_LINUX_HOSTED_IPI
+    if (HostIFace->Version >= HOSTINTERFACE_STACK_VERSION && HostIFace->h2)
+    {
+        int prepared = HostIFace->h2->prepare_boot_stack();
+        AROS_HOST_BARRIER
+        if (prepared < 0)
+            return FALSE;
+        if (prepared > 0)
+        {
+            sa.sa_flags |= SA_ONSTACK;
+            __atomic_store_n(&hosted_check_stack, 1, __ATOMIC_RELAXED);
+        }
+    }
+#endif
 
     /*
      * These ones we consider as processor traps.
@@ -346,6 +515,31 @@ int core_Start(void *libc)
         krnPanic(KernelBase, "Unsupported Linux x86_64 signal FP state");
         return FALSE;
     }
+#ifdef AROS_LINUX_HOSTED_IPI
+    if (HostIFace->Version >= HOSTINTERFACE_H2_VERSION && HostIFace->h2)
+    {
+        hosted_ipi = HostIFace->h2;
+        int h2 = hosted_ipi->start(hosted_ipi_drain);
+        AROS_HOST_BARRIER
+        if (h2 != 0)
+        {
+            if (h2 > 0 && HostIFace->Version >= HOSTINTERFACE_LOCAL_VERSION &&
+                hosted_ipi->supervisor && hosted_ipi->on_exit)
+            {
+                hosted_ipi->on_exit(hosted_stop_local_cpu);
+                AROS_HOST_BARRIER
+                *core_LocalSupervisor() = UKB(KernelBase)->SupervisorCount;
+                __atomic_store_n(&hosted_cpu_local, 1, __ATOMIC_RELEASE);
+            }
+            hosted_signal_ipi = h2 == 2;
+            if (h2 > 0 && hosted_ipi_test())
+                return TRUE;
+            nbug("[H2] experimental IPI startup failed\n");
+            return FALSE;
+        }
+        hosted_ipi = NULL;
+    }
+#endif
     if (HostIFace->Version >= HOSTINTERFACE_H1_VERSION && HostIFace->h1_start)
     {
         int started = HostIFace->h1_start();

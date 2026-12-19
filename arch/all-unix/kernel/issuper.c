@@ -12,7 +12,7 @@ AROS_LH0I(int, KrnIsSuper,
 {
     AROS_LIBFUNC_INIT
 
-    return UKB(KernelBase)->SupervisorCount;
+    return SUPERVISOR_COUNT(KernelBase);
 
     AROS_LIBFUNC_EXIT
 }

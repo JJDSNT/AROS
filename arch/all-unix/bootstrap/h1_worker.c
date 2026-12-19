@@ -4,21 +4,35 @@
 
 #if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
 
+#include <asm/prctl.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <threads.h>
 #include <unistd.h>
 
+#include "hostinterface.h"
+
+#define H2_CLOSED (UINT_MAX ^ (UINT_MAX >> 1))
+#define H2_MASK_DEPTH 8
+#define BOOT_SIGNAL_STACK_SIZE (256U * 1024U)
+
 struct H1CPU
 {
+    struct H1CPU *self;
     unsigned int number;
     unsigned int supervisor_depth;
     int *host_errno;
+    stack_t alternate;
 };
 
 struct H1Ready
@@ -26,6 +40,7 @@ struct H1Ready
     char state;
     unsigned int cpu;
     unsigned int supervisor_depth;
+    pid_t tid;
 };
 
 struct H1Worker
@@ -38,9 +53,249 @@ struct H1Worker
     int *boot_errno;
     int inject_failure;
     int started;
+    pid_t tid;
 };
 
 static struct H1Worker worker;
+static void (*ipi_drain)(void);
+static atomic_uint senders = H2_CLOSED;
+static struct H1CPU boot_cpu;
+static unsigned long boot_gs;
+static int boot_gs_active;
+static void (*deactivate_boot_cpu)(void);
+static int ipi_signal;
+static pid_t ipi_process, boot_tid;
+static struct sigaction previous_ipi_action;
+static _Thread_local volatile sig_atomic_t ipi_participant;
+static atomic_uint ipi_signal_served;
+static _Thread_local unsigned int mask_depth;
+static _Thread_local sigset_t masks[H2_MASK_DEPTH];
+struct GuardedSignalStack
+{
+    stack_t stack;
+    void *mapping;
+    size_t length;
+};
+
+static struct GuardedSignalStack boot_stack;
+static stack_t previous_signal_stack;
+
+static int map_signal_stack(struct GuardedSignalStack *stack)
+{
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0 || BOOT_SIGNAL_STACK_SIZE % (size_t)page != 0)
+        return 0;
+
+    stack->length = BOOT_SIGNAL_STACK_SIZE + 2 * (size_t)page;
+    stack->mapping = mmap(NULL, stack->length, PROT_NONE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (stack->mapping == MAP_FAILED)
+        return 0;
+
+    stack->stack.ss_sp = (char *)stack->mapping + page;
+    stack->stack.ss_size = BOOT_SIGNAL_STACK_SIZE;
+    if (mprotect(stack->stack.ss_sp, stack->stack.ss_size, PROT_READ | PROT_WRITE) != 0)
+    {
+        munmap(stack->mapping, stack->length);
+        return 0;
+    }
+    return 1;
+}
+
+static void restore_boot_stack(void)
+{
+    sigset_t all;
+    sigfillset(&all);
+    if (sigprocmask(SIG_BLOCK, &all, NULL) != 0 ||
+        sigaltstack(&previous_signal_stack, NULL) != 0 ||
+        munmap(boot_stack.mapping, boot_stack.length) != 0)
+        _Exit(EXIT_FAILURE);
+}
+
+static int prepare_boot_stack(void)
+{
+    const char *mode = getenv("AROS_HOSTED_H2");
+    if (!mode || (strcmp(mode, "queue") != 0 && strcmp(mode, "signal") != 0))
+        return 0;
+
+    if (!map_signal_stack(&boot_stack))
+        return -1;
+    if (sigaltstack(&boot_stack.stack, &previous_signal_stack) != 0)
+    {
+        munmap(boot_stack.mapping, boot_stack.length);
+        return -1;
+    }
+    if (atexit(restore_boot_stack) != 0)
+    {
+        restore_boot_stack();
+        return -1;
+    }
+
+    return 1;
+}
+
+static int on_boot_stack(const void *address)
+{
+    uintptr_t start = (uintptr_t)boot_stack.stack.ss_sp;
+    uintptr_t marker = (uintptr_t)address;
+
+    return marker >= start && marker - start < boot_stack.stack.ss_size;
+}
+
+static int install_cpu(struct H1CPU *cpu, unsigned long *previous)
+{
+    cpu->self = cpu;
+    return syscall(SYS_arch_prctl, ARCH_GET_GS, previous) == 0 &&
+        syscall(SYS_arch_prctl, ARCH_SET_GS, (uintptr_t)cpu) == 0;
+}
+
+static struct H1CPU *local_cpu(void)
+{
+    struct H1CPU *cpu;
+    asm volatile("movq %%gs:0, %0" : "=r"(cpu) :: "memory");
+    return cpu;
+}
+
+static void drain_on_cpu(void)
+{
+    struct H1CPU *local = local_cpu();
+    int saved_errno = *local->host_errno;
+
+    local->supervisor_depth++;
+    ipi_drain();
+    local->supervisor_depth--;
+    *local->host_errno = saved_errno;
+}
+
+static void h2_signal(int signo, siginfo_t *info, void *context)
+{
+    char marker;
+    (void)context;
+    if (!ipi_participant || signo != ipi_signal || info->si_code != SI_TKILL ||
+        info->si_pid != ipi_process)
+        return;
+
+    struct H1CPU *cpu = local_cpu();
+    uintptr_t start = (uintptr_t)cpu->alternate.ss_sp;
+    uintptr_t address = (uintptr_t)&marker;
+    if (address < start || address - start >= cpu->alternate.ss_size)
+        _exit(EXIT_FAILURE);
+
+    atomic_fetch_or_explicit(&ipi_signal_served, 1U << cpu->number, memory_order_relaxed);
+    drain_on_cpu();
+}
+
+static int install_ipi_signal(void)
+{
+    struct sigaction action = { .sa_sigaction = h2_signal,
+        .sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART };
+    int signal = SIGRTMIN + 2;
+    ipi_process = getpid();
+    boot_tid = (pid_t)syscall(SYS_gettid);
+
+    if (signal > SIGRTMAX || !atomic_is_lock_free(&ipi_signal_served) ||
+        sigaction(signal, NULL, &previous_ipi_action) != 0 ||
+        previous_ipi_action.sa_handler != SIG_DFL)
+        return 0;
+    sigfillset(&action.sa_mask);
+    ipi_signal = signal;
+    if (sigaction(signal, &action, NULL) != 0)
+    {
+        ipi_signal = 0;
+        return 0;
+    }
+    return 1;
+}
+
+static int restore_ipi_signal(void)
+{
+    return !ipi_signal || sigaction(ipi_signal, &previous_ipi_action, NULL) == 0;
+}
+
+static unsigned int h2_cpu(void)
+{
+    return local_cpu()->number;
+}
+
+static unsigned int *h2_supervisor(void)
+{
+    return &local_cpu()->supervisor_depth;
+}
+
+static int h2_acquire(unsigned int cpu)
+{
+    if (cpu > 1)
+        return 0;
+
+    unsigned int state = atomic_load_explicit(&senders, memory_order_relaxed);
+    while (!(state & H2_CLOSED) && state < H2_CLOSED - 1)
+    {
+        if (atomic_compare_exchange_weak_explicit(&senders, &state, state + 1,
+                                                  memory_order_acquire, memory_order_relaxed))
+            return 1;
+    }
+    return 0;
+}
+
+static void h2_release(unsigned int cpu)
+{
+    (void)cpu;
+    atomic_fetch_sub_explicit(&senders, 1, memory_order_release);
+}
+
+static void h2_wake(unsigned int cpu)
+{
+    int saved_errno = errno;
+    if (ipi_signal)
+    {
+        pid_t tid = cpu == 0 ? boot_tid : worker.tid;
+        if (syscall(SYS_tgkill, ipi_process, tid, ipi_signal) != 0)
+            _Exit(EXIT_FAILURE);
+        errno = saved_errno;
+        return;
+    }
+
+    /* The pipe transport uses the boot CPU's cooperative drain path. */
+    if (cpu == 0)
+        return;
+
+    char byte = 0;
+    ssize_t written;
+
+    do
+        written = write(worker.stop[1], &byte, sizeof(byte));
+    while (written < 0 && errno == EINTR);
+
+    /* A full pipe already has a notification waiting for the target. */
+    if (written < 0 && errno != EAGAIN)
+        _Exit(EXIT_FAILURE);
+    errno = saved_errno;
+}
+
+static unsigned int h2_disable(void)
+{
+    sigset_t all;
+    sigfillset(&all);
+    if (mask_depth == H2_MASK_DEPTH ||
+        worker.mask(SIG_BLOCK, &all, &masks[mask_depth]) != 0)
+        _Exit(EXIT_FAILURE);
+    return mask_depth++;
+}
+
+static void h2_restore(unsigned int flags)
+{
+    if (flags + 1 != mask_depth ||
+        worker.mask(SIG_SETMASK, &masks[flags], NULL) != 0)
+        _Exit(EXIT_FAILURE);
+    mask_depth = flags;
+}
+
+static void h2_close(void)
+{
+    atomic_fetch_or_explicit(&senders, H2_CLOSED, memory_order_acq_rel);
+    while (atomic_load_explicit(&senders, memory_order_acquire) != H2_CLOSED)
+        sched_yield();
+}
 
 static ssize_t read_event(int fd, void *event, size_t size)
 {
@@ -56,37 +311,70 @@ static ssize_t read_event(int fd, void *event, size_t size)
 static int h1_worker(void *arg)
 {
     const struct H1Worker *state = arg;
-    const struct H1CPU cpu = { .number = 1, .host_errno = &errno };
-    stack_t stack = { .ss_size = SIGSTKSZ };
+    struct H1CPU cpu = { .number = 1, .host_errno = &errno };
+    unsigned long previous_gs;
+    int gs_active = ipi_drain && install_cpu(&cpu, &previous_gs);
+    struct GuardedSignalStack stack = { 0 };
     sigset_t mask;
-    struct H1Ready report = { .state = 'E', .cpu = cpu.number, .supervisor_depth = cpu.supervisor_depth };
+    struct H1Ready report = { .state = 'E', .cpu = cpu.number,
+        .supervisor_depth = cpu.supervisor_depth, .tid = (pid_t)syscall(SYS_gettid) };
     ssize_t notified;
 
     /* The bootstrap allocator has shared AROS reentrancy bookkeeping. */
-    stack.ss_sp = mmap(NULL, stack.ss_size, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    int stack_active = stack.ss_sp != MAP_FAILED && sigaltstack(&stack, NULL) == 0;
+    int mapped = map_signal_stack(&stack);
+    int stack_active = mapped && sigaltstack(&stack.stack, NULL) == 0;
 
-    if (stack_active && cpu.host_errno != state->boot_errno &&
+    if (stack_active && (!ipi_drain || (gs_active && local_cpu() == &cpu)) &&
+        cpu.host_errno != state->boot_errno &&
         state->mask(SIG_SETMASK, NULL, &mask) == 0 &&
         sigismember(&mask, SIGALRM) == 1 && sigismember(&mask, SIGVTALRM) == 1 &&
         sigismember(&mask, SIGIO) == 1 && sigismember(&mask, SIGUSR1) == 1 &&
         sigismember(&mask, SIGUSR2) == 1)
         report.state = state->inject_failure ? 'F' : 'R';
 
+    sigset_t wake_mask;
+    if (report.state == 'R' && ipi_signal)
+    {
+        cpu.alternate = stack.stack;
+        sigemptyset(&wake_mask);
+        sigaddset(&wake_mask, ipi_signal);
+        ipi_participant = 1;
+        if (state->mask(SIG_UNBLOCK, &wake_mask, NULL) != 0)
+            report.state = 'E';
+    }
+
     do
         notified = write(state->readiness[1], &report, sizeof(report));
     while (notified < 0 && errno == EINTR);
     close(state->readiness[1]);
 
-    char stop;
-    int clean = notified == sizeof(report) &&
-        (report.state != 'R' || read_event(state->stop[0], &stop, sizeof(stop)) == 0);
+    int clean = notified == sizeof(report);
+    if (clean && report.state == 'R')
+    {
+        char events[64];
+        ssize_t count;
+
+        do
+        {
+            count = read_event(state->stop[0], events, sizeof(events));
+            if (count > 0 && ipi_drain)
+                drain_on_cpu();
+        } while (count > 0 && ipi_drain);
+        clean = count == 0;
+        if (ipi_participant)
+        {
+            if (state->mask(SIG_BLOCK, &wake_mask, NULL) != 0)
+                _exit(EXIT_FAILURE);
+            drain_on_cpu();
+        }
+    }
+    if (gs_active && syscall(SYS_arch_prctl, ARCH_SET_GS, previous_gs) != 0)
+        clean = 0;
     stack_t disabled = { .ss_flags = SS_DISABLE };
     if (stack_active && sigaltstack(&disabled, NULL) != 0)
         return 1;
 
-    if (stack.ss_sp != MAP_FAILED && munmap(stack.ss_sp, stack.ss_size) != 0)
+    if (mapped && munmap(stack.mapping, stack.length) != 0)
         return 1;
     return clean ? 0 : 1;
 }
@@ -94,6 +382,8 @@ static int h1_worker(void *arg)
 static int stop_worker(void)
 {
     int result = 1;
+    if (ipi_drain)
+        h2_close();
     if (worker.stop[1] >= 0)
     {
         close(worker.stop[1]);
@@ -111,7 +401,27 @@ static void h1_shutdown(void)
     if (!worker.started)
         return;
 
-    if (!stop_worker())
+    int stopped = stop_worker();
+    if (boot_gs_active)
+    {
+        sigset_t all;
+        sigfillset(&all);
+        if (worker.mask(SIG_BLOCK, &all, NULL) != 0)
+            _Exit(EXIT_FAILURE);
+        ipi_participant = 0;
+        if (deactivate_boot_cpu)
+            deactivate_boot_cpu();
+        if (syscall(SYS_arch_prctl, ARCH_SET_GS, boot_gs) != 0)
+            stopped = 0;
+    }
+    if (ipi_signal)
+    {
+        if (!restore_ipi_signal() || atomic_load_explicit(&ipi_signal_served, memory_order_relaxed) != 3)
+            stopped = 0;
+        else
+            fputs("[H2] directed IPIs ran on both alternate stacks\n", stderr);
+    }
+    if (!stopped)
     {
         fputs("[H1] secondary shutdown failed\n", stderr);
         _Exit(EXIT_FAILURE);
@@ -119,19 +429,8 @@ static void h1_shutdown(void)
     fputs("[H1] cpu=1 joined; alternate stack released\n", stderr);
 }
 
-int Host_H1_Start(void)
+static int start_worker(void)
 {
-    const char *mode = getenv("AROS_HOSTED_H1");
-    if (!mode || !mode[0])
-        return 1;
-
-    worker.inject_failure = strcmp(mode, "fail-startup") == 0;
-    if (!worker.inject_failure && strcmp(mode, "park") != 0)
-    {
-        fputs("[H1] invalid AROS_HOSTED_H1 mode\n", stderr);
-        return 0;
-    }
-
     /* Keep the ordinary bootstrap independent of optional host thread symbols. */
     int (*create)(thrd_t *, thrd_start_t, void *) = dlsym(RTLD_DEFAULT, "thrd_create");
     worker.join = dlsym(RTLD_DEFAULT, "thrd_join");
@@ -145,6 +444,15 @@ int Host_H1_Start(void)
     {
         close(worker.readiness[0]);
         close(worker.readiness[1]);
+        return 0;
+    }
+
+    if (ipi_drain && fcntl(worker.stop[1], F_SETFL, O_NONBLOCK) != 0)
+    {
+        close(worker.readiness[0]);
+        close(worker.readiness[1]);
+        close(worker.stop[0]);
+        close(worker.stop[1]);
         return 0;
     }
 
@@ -169,6 +477,7 @@ int Host_H1_Start(void)
 
     if (restored && count == sizeof(report) && report.state == 'R')
     {
+        worker.tid = report.tid;
         fprintf(stderr, "[H1] local cpu=%u supervisor=%u\n", report.cpu, report.supervisor_depth);
         fputs("[H1] cpu=1 parked; host errno and signal mask checked\n", stderr);
         return 1;
@@ -179,4 +488,85 @@ int Host_H1_Start(void)
         fputs("[H1] injected startup failure; cpu=1 joined without publishing readiness\n", stderr);
     return 0;
 }
+
+int Host_H1_Start(void)
+{
+    const char *mode = getenv("AROS_HOSTED_H1");
+    if (!mode || !mode[0])
+        return 1;
+
+    worker.inject_failure = strcmp(mode, "fail-startup") == 0;
+    if (!worker.inject_failure && strcmp(mode, "park") != 0)
+    {
+        fputs("[H1] invalid AROS_HOSTED_H1 mode\n", stderr);
+        return 0;
+    }
+    return start_worker();
+}
+
+static int h2_start(void (*drain)(void))
+{
+    const char *mode = getenv("AROS_HOSTED_H2");
+    if (!mode || !mode[0])
+        return 0;
+    int directed = strcmp(mode, "signal") == 0;
+    if ((!directed && strcmp(mode, "queue") != 0) || !atomic_is_lock_free(&senders))
+        return -1;
+    if (directed && !install_ipi_signal())
+        return -1;
+
+    boot_cpu.host_errno = &errno;
+    boot_gs_active = install_cpu(&boot_cpu, &boot_gs);
+    if (!boot_gs_active)
+    {
+        restore_ipi_signal();
+        return -1;
+    }
+
+    ipi_drain = drain;
+    if (!start_worker())
+    {
+        if (syscall(SYS_arch_prctl, ARCH_SET_GS, boot_gs) != 0)
+            _Exit(EXIT_FAILURE);
+        boot_gs_active = 0;
+        restore_ipi_signal();
+        return -1;
+    }
+    if (directed)
+    {
+        sigset_t wake_mask;
+        boot_cpu.alternate = boot_stack.stack;
+        if (!boot_cpu.alternate.ss_sp)
+            return -1;
+        sigemptyset(&wake_mask);
+        sigaddset(&wake_mask, ipi_signal);
+        ipi_participant = 1;
+        if (worker.mask(SIG_UNBLOCK, &wake_mask, NULL) != 0)
+            return -1;
+    }
+
+    atomic_store_explicit(&senders, 0, memory_order_release);
+    return directed ? 2 : 1;
+}
+
+static void h2_on_exit(void (*deactivate)(void))
+{
+    deactivate_boot_cpu = deactivate;
+}
+
+const struct HostedIPI Host_H2_IPI =
+{
+    .start = h2_start,
+    .cpu = h2_cpu,
+    .acquire = h2_acquire,
+    .release = h2_release,
+    .wake = h2_wake,
+    .disable = h2_disable,
+    .restore = h2_restore,
+    .close = h2_close,
+    .supervisor = h2_supervisor,
+    .on_exit = h2_on_exit,
+    .prepare_boot_stack = prepare_boot_stack,
+    .on_boot_stack = on_boot_stack,
+};
 #endif

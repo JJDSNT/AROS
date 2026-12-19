@@ -5,6 +5,26 @@
 
 #define HOSTINTERFACE_VERSION 6
 #define HOSTINTERFACE_H1_VERSION 7
+#define HOSTINTERFACE_H2_VERSION 8
+#define HOSTINTERFACE_LOCAL_VERSION 9
+#define HOSTINTERFACE_STACK_VERSION 10
+
+/* Private bootstrap transport for the experimental secondary. */
+struct HostedIPI
+{
+    int (*start)(void (*drain)(void));
+    unsigned int (*cpu)(void);
+    int (*acquire)(unsigned int cpu);
+    void (*release)(unsigned int cpu);
+    void (*wake)(unsigned int cpu);
+    unsigned int (*disable)(void);
+    void (*restore)(unsigned int flags);
+    void (*close)(void);
+    unsigned int *(*supervisor)(void);
+    void (*on_exit)(void (*deactivate)(void));
+    int (*prepare_boot_stack)(void);
+    int (*on_boot_stack)(const void *address);
+};
 
 struct HostInterface
 {
@@ -43,6 +63,7 @@ struct HostInterface
 
     /* Optional Linux x86_64 parked-worker hook, available since version 7. */
     int (*h1_start)(void);
+    const struct HostedIPI *h2;
 };
 
 #endif /* !_HOSTINTERFACE_H */
