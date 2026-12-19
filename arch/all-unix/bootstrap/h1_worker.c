@@ -373,7 +373,12 @@ static int h1_worker(void *arg)
             {
                 if (atomic_load_explicit(&secondary_request, memory_order_acquire) == SECONDARY_RUN)
                 {
+                    sigset_t saved;
+                    if (state->mask(SIG_SETMASK, NULL, &saved) != 0)
+                        _Exit(EXIT_FAILURE);
                     secondary_entry(secondary_arg);
+                    if (state->mask(SIG_SETMASK, &saved, NULL) != 0)
+                        _Exit(EXIT_FAILURE);
                     atomic_store_explicit(&secondary_request, SECONDARY_IDLE, memory_order_release);
                 }
                 if (!ipi_participant)
