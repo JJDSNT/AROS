@@ -52,6 +52,10 @@
     AROS_LIBFUNC_INIT
 
 #if defined(KRN_SPINLOCK_ATOMICS)
+#ifdef krnSpinEnabled
+    if (!krnSpinEnabled())
+        return;
+#endif
     if (lock->lock & SPINLOCKF_WRITE)
     {
         /* The owner goes first: once the word is free it is someone else's */

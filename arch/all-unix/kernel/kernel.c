@@ -219,10 +219,8 @@ static const char *kernel_functions[] =
  * We have hostlib.resource and can use it in order to pick up all needed host OS functions.
  */
 #ifdef AROS_LINUX_HOSTED_IPI
-#include <asm/cpu.h>
 #include <utility/tagitem.h>
 #include <aros/types/spinlock_s.h>
-#include <kernel_x86_spinlock.inc>
 #include <kernel_x86_bootstrap.inc>
 #include <kernel_cpumask.h>
 
@@ -365,11 +363,24 @@ AROS_UFH3(IPTR, hosted_ipi_roundtrip,
     AROS_USERFUNC_EXIT
 }
 
+BOOL core_HostedSpinIsSuper(void)
+{
+    struct KernelBase *KernelBase = getKernelBase();
+
+    return SUPERVISOR_COUNT(KernelBase) != 0;
+}
+
+struct Task *core_HostedSpinThisTask(void)
+{
+    return GET_THIS_TASK;
+}
+
 struct HostedSpinTest
 {
     spinlock_t lock;
+    BOOL expect_reader;
+    BOOL expect_writer;
     BOOL observed;
-    BOOL check_reader;
 };
 
 AROS_UFH3(IPTR, hosted_spin_check,
@@ -379,17 +390,19 @@ AROS_UFH3(IPTR, hosted_spin_check,
 {
     AROS_USERFUNC_INIT
 
+    struct KernelBase *KernelBase = getKernelBase();
     struct HostedSpinTest *test = (struct HostedSpinTest *)call->ih_Args[0];
-    BOOL reader = krnSpinTryRead(&test->lock);
-    BOOL writer = krnSpinTryWrite(&test->lock);
 
     (void)object;
     (void)message;
-    test->observed = reader == test->check_reader && !writer;
-    if (writer)
-        krnSpinReleaseWrite(&test->lock);
+    BOOL reader = KrnSpinTryLock(&test->lock, SPINLOCK_MODE_READ) != NULL;
     if (reader)
-        krnSpinReleaseRead(&test->lock);
+        KrnSpinUnLock(&test->lock);
+    BOOL writer = KrnSpinTryLock(&test->lock, SPINLOCK_MODE_WRITE) != NULL;
+    test->observed = reader == test->expect_reader &&
+        writer == test->expect_writer && (!writer || test->lock.s_Owner == NULL);
+    if (writer)
+        KrnSpinUnLock(&test->lock);
     return 0;
 
     AROS_USERFUNC_EXIT
@@ -397,27 +410,36 @@ AROS_UFH3(IPTR, hosted_spin_check,
 
 static BOOL hosted_spin_test(void)
 {
-    struct HostedSpinTest test = { .lock = SPINLOCK_INIT_UNLOCKED };
+    struct KernelBase *KernelBase = getKernelBase();
+    struct HostedSpinTest test = { 0 };
     struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_spin_check };
     ULONG secondary = 2;
     IPTR arg = (IPTR)&test;
 
-    if (!krnSpinTryWrite(&test.lock))
+    KrnSpinInit(&test.lock);
+    if (KrnSpinLock(&test.lock, NULL, SPINLOCK_MODE_WRITE) != &test.lock)
         return FALSE;
-    BOOL checked = krnIPICall(&hook, &secondary, 1, FALSE, 1, &arg) == 1 && test.observed;
-    krnSpinReleaseWrite(&test.lock);
-    if (!checked || !krnSpinTryRead(&test.lock))
+    BOOL written = KrnSpinIsLocked(&test.lock) &&
+        krnIPICall(&hook, &secondary, 1, FALSE, 1, &arg) == 1 && test.observed;
+    KrnSpinUnLock(&test.lock);
+    if (!written || KrnSpinLock(&test.lock, NULL, SPINLOCK_MODE_READ) != &test.lock)
         return FALSE;
 
-    test.check_reader = TRUE;
+    test.expect_reader = TRUE;
     test.observed = FALSE;
-    checked = krnIPICall(&hook, &secondary, 1, FALSE, 1, &arg) == 1 && test.observed;
-    krnSpinReleaseRead(&test.lock);
-    if (!checked || !krnSpinTryWrite(&test.lock))
+    BOOL read = krnIPICall(&hook, &secondary, 1, FALSE, 1, &arg) == 1 && test.observed;
+    KrnSpinUnLock(&test.lock);
+    if (!read || KrnSpinIsLocked(&test.lock))
         return FALSE;
 
-    krnSpinReleaseWrite(&test.lock);
+    test.expect_writer = TRUE;
+    test.observed = FALSE;
+    if (krnIPICall(&hook, &secondary, 1, FALSE, 1, &arg) != 1 ||
+        !test.observed || KrnSpinIsLocked(&test.lock))
+        return FALSE;
+
     nbug("[H3] x86 spinlock atomics verified across both CPUs\n");
+    nbug("[H3] shared kernel spinlock APIs enforced cross-CPU exclusion\n");
     return TRUE;
 }
 
@@ -483,6 +505,18 @@ static void hosted_bootstrap_entry(struct HostedExecCheck *check)
         ULONG observed = (ULONG)-1;
         IPTR arg = (IPTR)&observed;
         if (krnIPICall(&hook, &boot_mask, 1, FALSE, 1, &arg) != 1 || observed != 0)
+            return;
+    }
+
+    if (check->live)
+    {
+        spinlock_t lock;
+        KrnSpinInit(&lock);
+        if (KrnSpinLock(&lock, NULL, SPINLOCK_MODE_WRITE) != &lock)
+            return;
+        BOOL owns_lock = KrnSpinIsLocked(&lock) && lock.s_Owner == task;
+        KrnSpinUnLock(&lock);
+        if (!owns_lock || KrnSpinIsLocked(&lock))
             return;
     }
 
@@ -653,7 +687,10 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
         if (run)
             nbug("[H3] secondary entered its Exec bootstrap outside the IPI handler\n");
         if (live)
+        {
             nbug("[H3] secondary called CPU 0 from its Exec bootstrap stack\n");
+            nbug("[H3] secondary bootstrap owned its write spinlock\n");
+        }
         nbug("[H3] secondary bootstrap ran on its Exec stack; boot CPU state preserved\n");
     }
     return verified;

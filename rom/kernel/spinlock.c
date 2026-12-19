@@ -16,9 +16,11 @@
 #include <exec/tasks.h>
 #include <proto/exec.h>
 
+#ifndef krnSpinIsSuper
 /* Called directly: it takes no base, and the lock is used before the base exists */
 extern int AROS_SLIB_ENTRY(KrnIsSuper, Kernel, 13)(void);
 #define krnSpinIsSuper()        AROS_SLIB_ENTRY(KrnIsSuper, Kernel, 13)()
+#endif
 
 /* A port can leave a trail for its own diagnostics while a CPU waits */
 #if !defined(krnSpinWaitDecl)
@@ -89,6 +91,10 @@ extern int AROS_SLIB_ENTRY(KrnIsSuper, Kernel, 13)(void);
     AROS_LIBFUNC_INIT
 
 #if defined(KRN_SPINLOCK_ATOMICS)
+#ifdef krnSpinEnabled
+    if (!krnSpinEnabled())
+        return lock;
+#endif
     krnSpinWaitDecl
 
     if (mode == SPINLOCK_MODE_WRITE)
