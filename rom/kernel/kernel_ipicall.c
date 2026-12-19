@@ -262,22 +262,22 @@ static struct KrnIPICall *krnIPICallAlloc(ULONG target)
     }
 }
 
-ULONG krnIPICall(struct Hook *hook, const ULONG *mask, ULONG words, BOOL async, ULONG nargs, IPTR *args)
+static ULONG krnIPICallRange(struct Hook *hook, const ULONG *mask, ULONG first, ULONG limit,
+                              BOOL async, ULONG nargs, IPTR *args)
 {
     ULONG done = 0;
     ULONG cpu, i, sent = 0;
-    ULONG capacity = krnIPICapacity();
 
-    if (!hook || !mask || (nargs > IPI_CALL_HOOK_MAX_ARGS))
+    if (!hook || nargs > IPI_CALL_HOOK_MAX_ARGS || (nargs && !args))
         return 0;
 
-    for (cpu = 0; (cpu / 32 < words) && (cpu < capacity); cpu++)
+    for (cpu = first; cpu < limit; cpu++)
     {
         struct KrnIPICPU *target;
         struct KrnIPICall *call;
         ULONG state;
 
-        if (!krnCPUMaskTestBit(mask, cpu))
+        if (mask && !krnCPUMaskTestBit(mask, cpu))
             continue;
         if (!(target = krnIPIData(cpu)))
             continue;
@@ -318,6 +318,24 @@ ULONG krnIPICall(struct Hook *hook, const ULONG *mask, ULONG words, BOOL async, 
     }
 
     return sent;
+}
+
+ULONG krnIPICall(struct Hook *hook, const ULONG *mask, ULONG words, BOOL async, ULONG nargs, IPTR *args)
+{
+    ULONG capacity = krnIPICapacity();
+
+    if (!mask)
+        return 0;
+    if (words < krnCPUMaskWords(capacity))
+        capacity = words * 32;
+    return krnIPICallRange(hook, mask, 0, capacity, async, nargs, args);
+}
+
+ULONG krnIPICallCPU(struct Hook *hook, ULONG cpu, BOOL async, ULONG nargs, IPTR *args)
+{
+    if (cpu >= krnIPICapacity())
+        return 0;
+    return krnIPICallRange(hook, NULL, cpu, cpu + 1, async, nargs, args);
 }
 
 /* Give an entry back to the pool it is from. Interrupts are off. */

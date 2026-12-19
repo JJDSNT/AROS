@@ -347,7 +347,6 @@ AROS_UFH3(IPTR, hosted_ipi_roundtrip,
     AROS_USERFUNC_INIT
 
     struct Hook reply = { .h_Entry = (HOOKFUNC)hosted_ipi_check };
-    ULONG mask = 1;
     ULONG *observed = (ULONG *)call->ih_Args[0];
     IPTR arg = (IPTR)&observed[1];
 
@@ -356,11 +355,77 @@ AROS_UFH3(IPTR, hosted_ipi_roundtrip,
     struct KernelBase *KernelBase = getKernelBase();
     if (!hosted_cpu_local || KrnIsSuper() == 1)
         observed[0] = krnIPIPortThisCPU();
-    if (krnIPICall(&reply, &mask, 1, FALSE, 1, &arg) != 1)
+    if (krnIPICallCPU(&reply, 0, FALSE, 1, &arg) != 1)
         observed[1] = (ULONG)-1;
     return 0;
 
     AROS_USERFUNC_EXIT
+}
+
+struct HostedCancelCheck
+{
+    ULONG cancelled;
+    ULONG delivered;
+    BOOL queued;
+};
+
+AROS_UFH3(IPTR, hosted_cancel_count,
+    AROS_UFHA(struct IPIHook *, call, A0),
+    AROS_UFHA(APTR, object, A2),
+    AROS_UFHA(APTR, message, A1))
+{
+    AROS_USERFUNC_INIT
+
+    ULONG *count = (ULONG *)call->ih_Args[1];
+    (void)object;
+    (void)message;
+    (*count)++;
+    return 0;
+
+    AROS_USERFUNC_EXIT
+}
+
+AROS_UFH3(IPTR, hosted_cancel_queue,
+    AROS_UFHA(struct IPIHook *, call, A0),
+    AROS_UFHA(APTR, object, A2),
+    AROS_UFHA(APTR, message, A1))
+{
+    AROS_USERFUNC_INIT
+
+    struct HostedCancelCheck *check = (struct HostedCancelCheck *)call->ih_Args[0];
+    struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_cancel_count };
+    ULONG cpu = krnIPIPortThisCPU();
+    IPTR args[] = { 0, (IPTR)&check->cancelled };
+
+    (void)object;
+    (void)message;
+    check->queued = krnIPICallCPU(&hook, cpu, TRUE, 2, args) == 1;
+    args[1] = (IPTR)&check->delivered;
+    check->queued = (krnIPICallCPU(&hook, cpu, TRUE, 2, args) == 1) && check->queued;
+    /* Both hooks are still queued while this CPU finishes the current IPI. */
+    krnIPICallCancel((APTR)hosted_cancel_count, (IPTR)&check->cancelled);
+    return 0;
+
+    AROS_USERFUNC_EXIT
+}
+
+static BOOL hosted_cancel_test(void)
+{
+    struct HostedCancelCheck check = { 0 };
+    struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_cancel_queue };
+    struct Hook fence = { .h_Entry = (HOOKFUNC)hosted_ipi_check };
+    IPTR arg = (IPTR)&check;
+    ULONG observed = (ULONG)-1;
+
+    BOOL queued = krnIPICallCPU(&hook, 1, FALSE, 1, &arg) == 1;
+    arg = (IPTR)&observed;
+    /* A later synchronous call waits for earlier entries on this CPU. */
+    if (krnIPICallCPU(&fence, 1, FALSE, 1, &arg) != 1 ||
+        !queued || !check.queued || observed != 1 ||
+        check.cancelled != 0 || check.delivered != 1)
+        return FALSE;
+    nbug("[H3] directed IPI cancellation dropped only the matching request\n");
+    return TRUE;
 }
 
 BOOL core_HostedSpinIsSuper(void)
@@ -719,6 +784,7 @@ static BOOL hosted_ipi_test(void)
     __atomic_store_n(&hosted_boot_polling, 1, __ATOMIC_RELEASE);
     ULONG sent = krnIPICall(&hook, &mask, 1, FALSE, 1, &arg);
     BOOL locks_ok = sent == 1 && hosted_spin_test();
+    BOOL cancellation_ok = locks_ok && hosted_cancel_test();
     BOOL direct = HostIFace->Version >= HOSTINTERFACE_HANDOFF_VERSION &&
         hosted_ipi->finish_secondary;
     BOOL live = HostIFace->Version >= HOSTINTERFACE_LIVE_HANDOFF_VERSION &&
@@ -742,7 +808,7 @@ static BOOL hosted_ipi_test(void)
     BOOL offline_ok = capacity <= 2 ||
         krnIPICall(&hook, &parked_mask, 1, FALSE, 1, &arg) == 0;
     __atomic_store_n(&hosted_boot_polling, 0, __ATOMIC_RELEASE);
-    if (!first_roundtrip || !locks_ok || !slots_ok || !offline_ok || !retained)
+    if (!first_roundtrip || !locks_ok || !cancellation_ok || !slots_ok || !offline_ok || !retained)
         return FALSE;
     nbug("[H2] shared IPI queue: synchronous round trip cpu=0 -> cpu=1 -> cpu=0\n");
     if (hosted_cpu_local)

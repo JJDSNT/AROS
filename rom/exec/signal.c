@@ -19,7 +19,11 @@
 #include <utility/hooks.h>
 
 #include "etask.h"
+#ifdef AROS_LINUX_HOSTED_IPI
+#include <kernel_ipicall.h>
+#else
 #include "kernel_ipi.h"
+#endif
 
 /*
  * A task belongs to one CPU at a time, and its state is changed on that
@@ -60,12 +64,14 @@ static BOOL signal_Forward(struct Task *task, ULONG signalSet, ULONG state, int 
 {
     struct KernelBase *KernelBase = __kernelBase;
     struct IntETask *iet = IntETask(task->tc_UnionETask.tc_ETask);
-    struct Hook h;
+    struct Hook h = { .h_Entry = signal_hook };
     IPTR args[3];
+#ifndef AROS_LINUX_HOSTED_IPI
     // We cannot use KrnAllocCPUMask() since this function uses AllocMem
     // And we cannot use AllocMem from interrupts (where Signal() is allowed)...
     ULONG mask[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }; // CPU mask large enough for 256 CPUs...
     void *cpu_mask = &mask;
+#endif
     int targetcpu = 0;
 
     args[0] = (IPTR)SysBase;
@@ -98,9 +104,12 @@ static BOOL signal_Forward(struct Task *task, ULONG signalSet, ULONG state, int 
 
     D(bug("[Exec] %s: Signaling CPU%03d using IPI...\n", __func__, targetcpu));
 
-    h.h_Entry = signal_hook;
+#ifdef AROS_LINUX_HOSTED_IPI
+    krnIPICallCPU(&h, targetcpu, TRUE, 3, args);
+#else
     KrnGetCPUMask(targetcpu, cpu_mask);
     core_DoCallIPI(&h, cpu_mask, 1, 3, args, (void *)KernelBase);
+#endif
 
     return TRUE;
 }
@@ -111,7 +120,11 @@ static BOOL signal_Forward(struct Task *task, ULONG signalSet, ULONG state, int 
  */
 void Exec_CancelSignalIPIs(struct Task *task, struct ExecBase *SysBase)
 {
+#ifdef AROS_LINUX_HOSTED_IPI
+    krnIPICallCancel((APTR)signal_hook, (IPTR)task);
+#else
     core_CancelCallIPIs((APTR)signal_hook, (IPTR)task);
+#endif
 }
 #endif
 

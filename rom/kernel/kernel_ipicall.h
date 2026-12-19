@@ -88,6 +88,9 @@ ULONG krnIPIAck(ULONG bits);
  */
 ULONG krnIPICall(struct Hook *hook, const ULONG *mask, ULONG words, BOOL async, ULONG nargs, IPTR *args);
 
+/* The same request to one dense CPU number, without a caller-owned mask. */
+ULONG krnIPICallCPU(struct Hook *hook, ULONG cpu, BOOL async, ULONG nargs, IPTR *args);
+
 /* Run the calls queued for the calling CPU. Interrupts are off. For its IPI handler. */
 void krnIPICallDrain(void);
 
