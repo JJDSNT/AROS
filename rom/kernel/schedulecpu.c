@@ -9,6 +9,10 @@
 #include <kernel_base.h>
 #include <kernel_syscall.h>
 
+#ifdef AROS_LINUX_HOSTED_IPI
+BOOL core_HostedScheduleCPUs(void *mask, struct KernelBase *KernelBase);
+#endif
+
 /*****************************************************************************
 
     NAME */
@@ -52,6 +56,10 @@
 {
     AROS_LIBFUNC_INIT
 
+#ifdef AROS_LINUX_HOSTED_IPI
+    if (!core_HostedScheduleCPUs(cpu_mask, KernelBase))
+        return;
+#endif
     krnSysCall(SC_SCHEDULE);
 
     AROS_LIBFUNC_EXIT

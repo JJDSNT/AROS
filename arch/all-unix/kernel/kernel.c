@@ -318,10 +318,92 @@ void krnIPIPortServe(void)
     krnIPIPortIntrRestore(flags);
 }
 
+BOOL core_HostedScheduleCPUs(void *mask, struct KernelBase *KernelBase)
+{
+    ULONG capacity = core_HostedAffinityCapacity();
+    ULONG self = krnIPIPortThisCPU();
+    BOOL local = !mask || KrnCPUInMask(self, mask);
+
+    if (capacity > 1 && hosted_ipi && __atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
+    {
+        for (ULONG cpu = 0; cpu < capacity; cpu++)
+            if (cpu != self && (!mask || KrnCPUInMask(cpu, mask)))
+                krnIPIPost(cpu, KRN_IPIF_RESCHED);
+    }
+    return local;
+}
+
 static void hosted_ipi_drain(void)
 {
-    if (krnIPIAck(KRN_IPIF_CALL))
+    ULONG pending = krnIPIAck(KRN_IPIF_CALL | KRN_IPIF_RESCHED);
+
+    if (pending & KRN_IPIF_RESCHED)
+        FLAG_SCHEDSWITCH_SET;
+    if (pending & KRN_IPIF_CALL)
         krnIPICallDrain();
+}
+
+AROS_UFH3(IPTR, hosted_resched_observe,
+    AROS_UFHA(struct IPIHook *, call, A0),
+    AROS_UFHA(APTR, object, A2),
+    AROS_UFHA(APTR, message, A1))
+{
+    AROS_USERFUNC_INIT
+
+    ULONG *flag = (ULONG *)call->ih_Args[0];
+
+    (void)object;
+    (void)message;
+    *flag = !!FLAG_SCHEDSWITCH_ISSET;
+    FLAG_SCHEDSWITCH_CLEAR;
+    return 0;
+
+    AROS_USERFUNC_EXIT
+}
+
+/* The call queue may already be draining when a separate IPI bit arrives. */
+static BOOL hosted_resched_wait(struct Hook *hook)
+{
+    for (ULONG attempt = 0; attempt < 256; attempt++)
+    {
+        ULONG flag = (ULONG)-1;
+        IPTR arg = (IPTR)&flag;
+        if (krnIPICallCPU(hook, 1, FALSE, 1, &arg) != 1)
+            return FALSE;
+        if (flag == 1)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL hosted_resched_test(void)
+{
+    struct KernelBase *KernelBase = getKernelBase();
+    struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_resched_observe };
+    ULONG flag = (ULONG)-1;
+    IPTR arg = (IPTR)&flag;
+    BOOL bootSwitch = !!FLAG_SCHEDSWITCH_ISSET;
+    void *mask = KrnAllocCPUMask();
+    if (!mask)
+        return FALSE;
+
+    /* Broadcast to the other admitted CPU, then exercise concrete masks. */
+    KrnScheduleCPU((void *)TASKAFFINITY_ALL_BUT_SELF);
+    BOOL requested = hosted_resched_wait(&hook);
+    KrnClearCPUMask(mask);
+    KrnScheduleCPU(mask);
+    flag = (ULONG)-1;
+    BOOL empty = krnIPICallCPU(&hook, 1, FALSE, 1, &arg) == 1 && flag == 0;
+    KrnGetCPUMask(1, mask);
+    KrnScheduleCPU(mask);
+    KrnScheduleCPU(mask);
+    BOOL targeted = hosted_resched_wait(&hook);
+    KrnFreeCPUMask(mask);
+
+    if (!requested || !empty || !targeted || bootSwitch != !!FLAG_SCHEDSWITCH_ISSET)
+        return FALSE;
+    nbug("[H3] reschedule IPI marked only the selected secondary CPU\n");
+    return TRUE;
 }
 
 AROS_UFH3(IPTR, hosted_ipi_check,
@@ -789,6 +871,8 @@ static BOOL hosted_ipi_test(void)
     ULONG sent = krnIPICall(&hook, &mask, 1, FALSE, 1, &arg);
     BOOL locks_ok = sent == 1 && hosted_spin_test();
     BOOL cancellation_ok = locks_ok && hosted_cancel_test();
+    BOOL resched_ok = !__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE) ||
+        (cancellation_ok && hosted_resched_test());
     BOOL direct = HostIFace->Version >= HOSTINTERFACE_HANDOFF_VERSION &&
         hosted_ipi->finish_secondary;
     BOOL live = HostIFace->Version >= HOSTINTERFACE_LIVE_HANDOFF_VERSION &&
@@ -812,7 +896,7 @@ static BOOL hosted_ipi_test(void)
     BOOL offline_ok = capacity <= 2 ||
         krnIPICall(&hook, &parked_mask, 1, FALSE, 1, &arg) == 0;
     __atomic_store_n(&hosted_boot_polling, 0, __ATOMIC_RELEASE);
-    if (!first_roundtrip || !locks_ok || !cancellation_ok || !slots_ok || !offline_ok || !retained)
+    if (!first_roundtrip || !locks_ok || !cancellation_ok || !resched_ok || !slots_ok || !offline_ok || !retained)
         return FALSE;
     nbug("[H2] shared IPI queue: synchronous round trip cpu=0 -> cpu=1 -> cpu=0\n");
     if (hosted_cpu_local)

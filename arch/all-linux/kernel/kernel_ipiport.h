@@ -9,6 +9,7 @@
 #define KRN_IPICALL_DYNAMIC
 #define KRN_IPICALL_ADMISSION
 #define KRN_IPIF_CALL 1U
+#define KRN_IPIF_RESCHED 2U
 
 ULONG krnIPIPortThisCPU(void);
 void krnIPIPortRaise(ULONG cpu, ULONG bits);
