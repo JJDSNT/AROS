@@ -424,6 +424,19 @@ static int h2_run_secondary(void (*entry)(void *), void *arg)
     if (h2_cpu() != 0 || !entry || !h2_acquire(1))
         return 0;
 
+    sigset_t saved;
+    if (ipi_signal)
+    {
+        sigset_t wake;
+        sigemptyset(&wake);
+        sigaddset(&wake, ipi_signal);
+        if (worker.mask(SIG_UNBLOCK, &wake, &saved) != 0)
+        {
+            h2_release(1);
+            return 0;
+        }
+    }
+
     secondary_entry = entry;
     secondary_arg = arg;
     atomic_store_explicit(&secondary_request, SECONDARY_RUN, memory_order_release);
@@ -439,6 +452,8 @@ static int h2_run_secondary(void (*entry)(void *), void *arg)
         sched_yield();
     }
 
+    if (ipi_signal && worker.mask(SIG_SETMASK, &saved, NULL) != 0)
+        _Exit(EXIT_FAILURE);
     secondary_entry = NULL;
     secondary_arg = NULL;
     h2_release(1);

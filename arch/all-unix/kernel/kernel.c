@@ -227,7 +227,6 @@ static const char *kernel_functions[] =
 
 static const struct HostedIPI *hosted_ipi;
 static ULONG hosted_boot_polling;
-static BOOL hosted_signal_ipi;
 unsigned int hosted_cpu_local;
 unsigned int hosted_exec_slots;
 
@@ -296,8 +295,8 @@ void krnIPIPortIntrRestore(ULONG flags)
 
 BOOL krnIPIPortCanServe(void)
 {
-    return !hosted_signal_ipi &&
-        __atomic_load_n(&hosted_boot_polling, __ATOMIC_ACQUIRE) &&
+    /* Boot-time Exec calls can leave the private signal masked. */
+    return __atomic_load_n(&hosted_boot_polling, __ATOMIC_ACQUIRE) &&
         krnIPIPortThisCPU() == 0;
 }
 
@@ -836,7 +835,6 @@ int core_Start(void *libc)
                     hosted_ipi->exec_state)
                     __atomic_store_n(&hosted_exec_slots, 1, __ATOMIC_RELEASE);
             }
-            hosted_signal_ipi = h2 == 2;
             if (h2 > 0 && hosted_ipi_test())
             {
                 if (HostIFace->Version < HOSTINTERFACE_CONTEXT_VERSION ||
