@@ -13,6 +13,7 @@
 #include <kernel_base.h>
 #include <kernel_debug.h>
 #include <kernel_ipicall.h>
+#include <kernel_cpumask.h>
 
 #if defined(KRN_IPICALL)
 
@@ -276,7 +277,7 @@ ULONG krnIPICall(struct Hook *hook, const ULONG *mask, ULONG words, BOOL async, 
         struct KrnIPICall *call;
         ULONG state;
 
-        if (!(mask[cpu / 32] & (1UL << (cpu % 32))))
+        if (!krnCPUMaskTestBit(mask, cpu))
             continue;
         if (!(target = krnIPIData(cpu)))
             continue;

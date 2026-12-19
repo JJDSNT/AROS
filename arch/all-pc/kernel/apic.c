@@ -9,6 +9,7 @@
 #include "kernel_debug.h"
 #include "kernel_intern.h"
 #include "apic.h"
+#include <kernel_cpumask.h>
 
 #define D(x)
 
@@ -137,56 +138,13 @@ struct CPUData *core_APIC_GetCPUData(struct APICData *data)
 
 void core_APIC_GetMask(struct APICData *data, apicid_t cpuNo, cpumask_t *mask)
 {
-    ULONG *apicMask;
-    int idlong, idbit;
-
-    D(bug("[APIC] %s()\n", __func__));
-
-    if ((IPTR)mask != TASKAFFINITY_ANY)
-    {
-        idlong = cpuNo >> 5;
-        idbit = cpuNo - (idlong << 5);
-
-        D(bug("[APIC] %s: mask @ 0x%p\n", __func__, mask));
-        D(bug("[APIC] %s: %d -> %d:%d\n", __func__, cpuNo, idlong, idbit));
-
-        if ((apicMask = (ULONG *)mask) != NULL)
-            apicMask[idlong] |= (1 << idbit);
-    }
-
-    return;
+    if (mask && (IPTR)mask != TASKAFFINITY_ANY)
+        krnCPUMaskSetBit((ULONG *)mask, cpuNo);
 }
 
 BOOL core_APIC_CPUInMask(apicid_t cpuNo, cpumask_t *mask)
 {
-    ULONG *apicMask;
-    int idlong, idbit;
-
-    D(bug("[APIC] %s()\n", __func__));
-
-    /*
-     * A NULL mask is invalid and selects no CPU. (It used to mean "CPU 0
-     * only"; exec now never stores one - see InitETask, PrepareContext
-     * and cpu_PrepareExec - and TASKAFFINITY_BOOT is turned into a real
-     * CPU 0 mask where it is accepted.)
-     */
-    if (mask == NULL)
-        return FALSE;
-
-    if ((IPTR)mask == TASKAFFINITY_ANY)
-    {
-        // TODO: make sure it is a valid cpu number in the range of available cpus.
-        return TRUE;
-    }
-
-    idlong = cpuNo / 32;
-    idbit = cpuNo - (idlong * 32);
-
-    D(bug("[APIC] %s: %d -> %d:%d\n", __func__, cpuNo, idlong, idbit));
-    D(bug("[APIC] %s: mask @ 0x%p\n", __func__, mask));
-
-    if (((apicMask = (ULONG *)mask) != NULL) && (apicMask[idlong] & (1 << idbit)))
-        return TRUE;
-
-    return FALSE;
+    /* TASKAFFINITY_BOOT is converted to a real CPU 0 mask by Exec. */
+    return mask && ((IPTR)mask == TASKAFFINITY_ANY ||
+                    krnCPUMaskTestBit((const ULONG *)mask, cpuNo));
 }

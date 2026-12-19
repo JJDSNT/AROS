@@ -11,6 +11,7 @@
 
 #include "kernel_base.h"
 #include "kernel_intern.h"
+#include <kernel_cpumask.h>
 
 AROS_LH0(void *, KrnAllocCPUMask,
         struct KernelBase *, KernelBase, 42, Kernel)
@@ -20,18 +21,13 @@ AROS_LH0(void *, KrnAllocCPUMask,
     void *mask = NULL;
     struct PlatformData *pdata = KernelBase->kb_PlatformData;
     struct APICData *apicData;
-    int count;
 
     if ((pdata) && (pdata->kb_APIC))
     {
         apicData  = pdata->kb_APIC;
 
-        count = apicData->apic_count / 32;
-
-        if ((count * 32) < apicData->apic_count)
-            count += 1;
-
-        mask = AllocMem(count * sizeof(ULONG), MEMF_CLEAR | MEMF_PUBLIC);
+        mask = AllocMem(krnCPUMaskWords(apicData->apic_count) * sizeof(ULONG),
+                        MEMF_CLEAR | MEMF_PUBLIC);
     }
 
     return mask;

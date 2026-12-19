@@ -224,6 +224,7 @@ static const char *kernel_functions[] =
 #include <aros/types/spinlock_s.h>
 #include <kernel_x86_spinlock.inc>
 #include <kernel_x86_bootstrap.inc>
+#include <kernel_cpumask.h>
 
 static const struct HostedIPI *hosted_ipi;
 static ULONG hosted_boot_polling;
@@ -417,6 +418,8 @@ static BOOL hosted_spin_test(void)
 struct HostedExecCheck
 {
     struct Task *task;
+    const ULONG *affinity;
+    ULONG cpuCount;
     BOOL direct;
     BOOL live;
     BOOL observed;
@@ -512,7 +515,9 @@ static void hosted_run_bootstrap(void *arg)
 
     struct Task *task = check->task;
     struct ETask *et = task->tc_UnionETask.tc_ETask;
-    if (krnIPIPortThisCPU() != 1 || !(task->tc_Flags & TF_ETASK) || !et ||
+    ULONG cpu = krnIPIPortThisCPU();
+    if (cpu >= check->cpuCount || !krnCPUMaskTestBit(check->affinity, cpu) ||
+        !(task->tc_Flags & TF_ETASK) || !et ||
         !et->et_RegFrame || !et->et_UniqueID ||
         et->et_TaskMsgPort.mp_SigTask != task || task->tc_State != TS_READY)
         return;
@@ -542,7 +547,8 @@ AROS_UFH3(IPTR, hosted_check_exec_slots,
     AROS_USERFUNC_EXIT
 }
 
-static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL live)
+static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL live,
+                                   ULONG capacity)
 {
     struct KernelBase *KernelBase = getKernelBase();
     struct Task *task = krn_CreateBootstrapTask(1, KernelBase, SysBase);
@@ -567,13 +573,25 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     task->tc_SPUpper = (UBYTE *)task->tc_SPLower + stack->ml_ME[0].me_Length;
     task->tc_SPReg = (APTR)((IPTR)task->tc_SPUpper & ~(IPTR)(AROS_STACKALIGN - 1));
 
-    struct HostedExecCheck check = { .task = task, .direct = run != NULL, .live = live };
+    const ULONG words = krnCPUMaskWords(capacity);
+    ULONG *affinity = AllocMem((IPTR)words * sizeof(*affinity), MEMF_PUBLIC | MEMF_CLEAR);
+    if (!affinity)
+    {
+        krn_DisposeBootstrapTask(task, KernelBase, SysBase);
+        return FALSE;
+    }
+
+    struct HostedExecCheck check = {
+        .task = task, .affinity = affinity, .cpuCount = capacity,
+        .direct = run != NULL, .live = live
+    };
     const struct TagItem tags[] = {
         { TASKTAG_ARG1, (IPTR)&check },
         { TAG_DONE, 0 }
     };
     if (!PrepareContext(task, hosted_bootstrap_entry, krn_HostedReturnBootstrap, tags, SysBase))
     {
+        FreeMem(affinity, (IPTR)words * sizeof(*affinity));
         krn_DisposeBootstrapTask(task, KernelBase, SysBase);
         return FALSE;
     }
@@ -584,9 +602,20 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
         .IDNestCnt = IDNESTCOUNT_GET,
         .TDNestCnt = TDNESTCOUNT_GET
     };
+    /* Ask CPU 1 to enter a CPU 0-only bootstrap as a negative control. */
+    BOOL rejected = TRUE;
+    if (run)
+    {
+        krnCPUMaskSetBit(affinity, 0);
+        rejected = run(hosted_run_bootstrap, &check) && !check.observed;
+        AROS_HOST_BARRIER
+        affinity[0] = 0;
+    }
+
+    krnCPUMaskSetBit(affinity, 1);
+    BOOL boot_excluded = !krnCPUMaskTestBit(affinity, 0);
     struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_check_exec_slots };
     IPTR arg = (IPTR)&check;
-    ULONG mask = 2;
 
     BOOL ran;
     if (run)
@@ -595,15 +624,17 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
         AROS_HOST_BARRIER
     }
     else
-        ran = krnIPICall(&hook, &mask, 1, FALSE, 1, &arg) == 1;
+        ran = krnIPICall(&hook, affinity, words, FALSE, 1, &arg) == 1;
 
-    BOOL verified = ran && check.observed && boot.ThisTask == GET_THIS_TASK &&
+    BOOL verified = rejected && boot_excluded && ran && check.observed && boot.ThisTask == GET_THIS_TASK &&
         boot.IDNestCnt == IDNESTCOUNT_GET && boot.TDNestCnt == TDNESTCOUNT_GET &&
         boot.Quantum == SCHEDQUANTUM_GET && boot.Elapsed == SCHEDELAPSED_GET &&
         boot.SysFlags == SysBase->SysFlags;
+    FreeMem(affinity, (IPTR)words * sizeof(*affinity));
     krn_DisposeBootstrapTask(task, KernelBase, SysBase);
     if (verified)
     {
+        nbug("[H3] bootstrap affinity selected guest CPU 1 and excluded CPU 0\n");
         if (run)
             nbug("[H3] secondary entered its Exec bootstrap outside the IPI handler\n");
         if (live)
@@ -639,12 +670,12 @@ static BOOL hosted_ipi_test(void)
         hosted_ipi->finish_secondary;
     BOOL live = HostIFace->Version >= HOSTINTERFACE_LIVE_HANDOFF_VERSION &&
         hosted_ipi->run_secondary;
-    BOOL slots_ok = !hosted_exec_slots || direct || hosted_exec_slots_test(NULL, FALSE);
+    BOOL slots_ok = !hosted_exec_slots || direct || hosted_exec_slots_test(NULL, FALSE, capacity);
     BOOL first_roundtrip = sent == 1 && observed[0] == 1 && observed[1] == 0;
     BOOL retained = TRUE;
     if (live && first_roundtrip && locks_ok)
     {
-        retained = hosted_exec_slots_test(hosted_ipi->run_secondary, TRUE);
+        retained = hosted_exec_slots_test(hosted_ipi->run_secondary, TRUE, capacity);
         if (retained)
         {
             observed[0] = observed[1] = (ULONG)-1;
@@ -668,7 +699,7 @@ static BOOL hosted_ipi_test(void)
     if (krnIPICall(&hook, &mask, 1, FALSE, 1, &arg) != 0)
         return FALSE;
     nbug("[H2] shared IPI queue: synchronous call rejected after close\n");
-    return live || !direct || hosted_exec_slots_test(hosted_ipi->finish_secondary, FALSE);
+    return live || !direct || hosted_exec_slots_test(hosted_ipi->finish_secondary, FALSE, capacity);
 }
 #endif
 
