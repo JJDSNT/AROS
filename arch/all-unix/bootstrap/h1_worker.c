@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "hostinterface.h"
+#include "host_cpu_affinity.h"
 
 #define H2_CLOSED (UINT_MAX ^ (UINT_MAX >> 1))
 #define H2_MASK_DEPTH 8
@@ -512,6 +513,14 @@ static int h2_start(void (*drain)(void))
     int directed = strcmp(mode, "signal") == 0;
     if ((!directed && strcmp(mode, "queue") != 0) || !atomic_is_lock_free(&senders))
         return -1;
+    struct HostCpuAffinity affinity;
+    if (!host_cpu_affinity(&affinity))
+    {
+        fputs("[SMP] cannot determine Linux CPU affinity\n", stderr);
+        return -1;
+    }
+    fprintf(stderr, "[SMP] available host logical CPUs=%u\n", affinity.count);
+    host_cpu_affinity_release(&affinity);
     if (directed && !install_ipi_signal())
         return -1;
 
@@ -554,6 +563,11 @@ static void h2_on_exit(void (*deactivate)(void))
     deactivate_boot_cpu = deactivate;
 }
 
+static int *h2_context_errno(void)
+{
+    return local_cpu()->host_errno;
+}
+
 const struct HostedIPI Host_H2_IPI =
 {
     .start = h2_start,
@@ -568,5 +582,6 @@ const struct HostedIPI Host_H2_IPI =
     .on_exit = h2_on_exit,
     .prepare_boot_stack = prepare_boot_stack,
     .on_boot_stack = on_boot_stack,
+    .context_errno = h2_context_errno,
 };
 #endif

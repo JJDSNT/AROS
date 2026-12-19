@@ -21,6 +21,7 @@ struct UnixKernelBase
 extern unsigned int hosted_cpu_local;
 extern unsigned int hosted_check_stack;
 void core_CheckSignalStack(const void *address);
+BOOL cpu_SetupLocalAccounting(void);
 unsigned int *core_LocalSupervisor(void);
 #define SUPERVISOR_COUNT(base) (*(__atomic_load_n(&hosted_cpu_local, __ATOMIC_ACQUIRE) ? \
     core_LocalSupervisor() : &UKB(base)->SupervisorCount))

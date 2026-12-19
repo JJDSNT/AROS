@@ -219,6 +219,10 @@ static const char *kernel_functions[] =
  * We have hostlib.resource and can use it in order to pick up all needed host OS functions.
  */
 #ifdef AROS_LINUX_HOSTED_IPI
+#include <asm/cpu.h>
+#include <aros/types/spinlock_s.h>
+#include <kernel_x86_spinlock.inc>
+
 static const struct HostedIPI *hosted_ipi;
 static ULONG hosted_boot_polling;
 static BOOL hosted_signal_ipi;
@@ -346,6 +350,62 @@ AROS_UFH3(IPTR, hosted_ipi_roundtrip,
     AROS_USERFUNC_EXIT
 }
 
+struct HostedSpinTest
+{
+    spinlock_t lock;
+    BOOL observed;
+    BOOL check_reader;
+};
+
+AROS_UFH3(IPTR, hosted_spin_check,
+    AROS_UFHA(struct IPIHook *, call, A0),
+    AROS_UFHA(APTR, object, A2),
+    AROS_UFHA(APTR, message, A1))
+{
+    AROS_USERFUNC_INIT
+
+    struct HostedSpinTest *test = (struct HostedSpinTest *)call->ih_Args[0];
+    BOOL reader = krnSpinTryRead(&test->lock);
+    BOOL writer = krnSpinTryWrite(&test->lock);
+
+    (void)object;
+    (void)message;
+    test->observed = reader == test->check_reader && !writer;
+    if (writer)
+        krnSpinReleaseWrite(&test->lock);
+    if (reader)
+        krnSpinReleaseRead(&test->lock);
+    return 0;
+
+    AROS_USERFUNC_EXIT
+}
+
+static BOOL hosted_spin_test(void)
+{
+    struct HostedSpinTest test = { .lock = SPINLOCK_INIT_UNLOCKED };
+    struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_spin_check };
+    ULONG secondary = 2;
+    IPTR arg = (IPTR)&test;
+
+    if (!krnSpinTryWrite(&test.lock))
+        return FALSE;
+    BOOL checked = krnIPICall(&hook, &secondary, 1, FALSE, 1, &arg) == 1 && test.observed;
+    krnSpinReleaseWrite(&test.lock);
+    if (!checked || !krnSpinTryRead(&test.lock))
+        return FALSE;
+
+    test.check_reader = TRUE;
+    test.observed = FALSE;
+    checked = krnIPICall(&hook, &secondary, 1, FALSE, 1, &arg) == 1 && test.observed;
+    krnSpinReleaseRead(&test.lock);
+    if (!checked || !krnSpinTryWrite(&test.lock))
+        return FALSE;
+
+    krnSpinReleaseWrite(&test.lock);
+    nbug("[H3] x86 spinlock atomics verified across both CPUs\n");
+    return TRUE;
+}
+
 static BOOL hosted_ipi_test(void)
 {
     struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_ipi_roundtrip };
@@ -356,8 +416,9 @@ static BOOL hosted_ipi_test(void)
     krnIPICallInit(2);
     __atomic_store_n(&hosted_boot_polling, 1, __ATOMIC_RELEASE);
     ULONG sent = krnIPICall(&hook, &mask, 1, FALSE, 1, &arg);
+    BOOL locks_ok = sent == 1 && hosted_spin_test();
     __atomic_store_n(&hosted_boot_polling, 0, __ATOMIC_RELEASE);
-    if (sent != 1 || observed[0] != 1 || observed[1] != 0)
+    if (sent != 1 || observed[0] != 1 || observed[1] != 0 || !locks_ok)
         return FALSE;
     nbug("[H2] shared IPI queue: synchronous round trip cpu=0 -> cpu=1 -> cpu=0\n");
     if (hosted_cpu_local)
@@ -533,7 +594,11 @@ int core_Start(void *libc)
             }
             hosted_signal_ipi = h2 == 2;
             if (h2 > 0 && hosted_ipi_test())
-                return TRUE;
+            {
+                if (HostIFace->Version < HOSTINTERFACE_CONTEXT_VERSION ||
+                    cpu_SetupLocalAccounting())
+                    return TRUE;
+            }
             nbug("[H2] experimental IPI startup failed\n");
             return FALSE;
         }

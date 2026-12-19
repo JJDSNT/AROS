@@ -8,6 +8,7 @@
 #define HOSTINTERFACE_H2_VERSION 8
 #define HOSTINTERFACE_LOCAL_VERSION 9
 #define HOSTINTERFACE_STACK_VERSION 10
+#define HOSTINTERFACE_CONTEXT_VERSION 11
 
 /* Private bootstrap transport for the experimental secondary. */
 struct HostedIPI
@@ -24,6 +25,7 @@ struct HostedIPI
     void (*on_exit)(void (*deactivate)(void));
     int (*prepare_boot_stack)(void);
     int (*on_boot_stack)(const void *address);
+    int *(*context_errno)(void);
 };
 
 struct HostInterface
