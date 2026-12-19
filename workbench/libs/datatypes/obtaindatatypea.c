@@ -193,7 +193,10 @@ static inline struct DataType *DataTypeFromANode(struct Node *aNode)
             {
                 if (!prevdt)
                 {
-                    prevdt = DataTypeFromANode(GetHead(&(GPB(DataTypesBase)->dtb_DTList->dtl_SortedList)));
+                    struct Node *first = GetHead(&(GPB(DataTypesBase)->dtb_DTList->dtl_SortedList));
+
+                    if (first)
+                        prevdt = DataTypeFromANode(first);
                 }
                 else
                 {
