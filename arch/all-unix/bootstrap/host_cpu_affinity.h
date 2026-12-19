@@ -58,4 +58,48 @@ static inline int host_cpu_affinity(struct HostCpuAffinity *affinity)
     return 0;
 }
 
+/* Map a dense guest index to an eligible Linux CPU in ascending order. */
+static inline int host_cpu_at(const struct HostCpuAffinity *affinity,
+                              unsigned int guest, unsigned int *cpu)
+{
+    const size_t bits = sizeof(unsigned long) * CHAR_BIT;
+    for (size_t i = 0; i < affinity->word_count; i++)
+    {
+        unsigned long word = affinity->words[i];
+        unsigned int count = __builtin_popcountl(word);
+        if (guest < count)
+        {
+            while (guest--)
+                word &= word - 1;
+            *cpu = i * bits + __builtin_ctzl(word);
+            return 1;
+        }
+        guest -= count;
+    }
+    return 0;
+}
+
+/* Linux accepts a word-aligned short mask for sched_setaffinity. */
+static inline int host_cpu_pin(unsigned int cpu)
+{
+    const size_t bits = sizeof(unsigned long) * CHAR_BIT;
+    const size_t word = cpu / bits;
+    const size_t size = (word + 1) * sizeof(unsigned long);
+    unsigned long *mask = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mask == MAP_FAILED)
+        return 0;
+
+    mask[word] = 1UL << (cpu % bits);
+    int pinned = syscall(SYS_sched_setaffinity, 0, size, mask) == 0;
+    munmap(mask, size);
+    return pinned;
+}
+
+static inline int host_cpu_running_on(unsigned int cpu)
+{
+    unsigned int running;
+    return syscall(SYS_getcpu, &running, NULL, NULL) == 0 && running == cpu;
+}
+
 #endif

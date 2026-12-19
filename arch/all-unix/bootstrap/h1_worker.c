@@ -54,6 +54,7 @@ struct H1Worker
     int readiness[2];
     int stop[2];
     int *boot_errno;
+    unsigned int host_cpu;
     int inject_failure;
     int started;
     pid_t tid;
@@ -336,7 +337,12 @@ static int h1_worker(void *arg)
     int mapped = map_signal_stack(&stack);
     int stack_active = mapped && sigaltstack(&stack.stack, NULL) == 0;
 
-    if (stack_active && (!ipi_drain || (gs_active && local_cpu() == &cpu)) &&
+    int placed = !ipi_drain || (host_cpu_pin(state->host_cpu) &&
+        host_cpu_running_on(state->host_cpu));
+    if (!placed)
+        report.state = 'A';
+
+    if (placed && stack_active && (!ipi_drain || (gs_active && local_cpu() == &cpu)) &&
         cpu.host_errno != state->boot_errno &&
         state->mask(SIG_SETMASK, NULL, &mask) == 0 &&
         sigismember(&mask, SIGALRM) == 1 && sigismember(&mask, SIGVTALRM) == 1 &&
@@ -377,6 +383,8 @@ static int h1_worker(void *arg)
                     if (state->mask(SIG_SETMASK, NULL, &saved) != 0)
                         _Exit(EXIT_FAILURE);
                     secondary_entry(secondary_arg);
+                    if (!host_cpu_running_on(state->host_cpu))
+                        _Exit(EXIT_FAILURE);
                     if (state->mask(SIG_SETMASK, &saved, NULL) != 0)
                         _Exit(EXIT_FAILURE);
                     atomic_store_explicit(&secondary_request, SECONDARY_IDLE, memory_order_release);
@@ -573,10 +581,14 @@ static int start_worker(void)
         worker.tid = report.tid;
         fprintf(stderr, "[H1] local cpu=%u supervisor=%u\n", report.cpu, report.supervisor_depth);
         fputs("[H1] cpu=1 parked; host errno and signal mask checked\n", stderr);
+        if (ipi_drain)
+            fprintf(stderr, "[SMP] secondary guest CPU 1 pinned to Linux CPU %u\n", worker.host_cpu);
         return 1;
     }
 
     int stopped = stop_worker();
+    if (stopped && count == sizeof(report) && report.state == 'A')
+        fputs("[SMP] secondary CPU placement failed; worker joined\n", stderr);
     if (stopped && count == sizeof(report) && report.state == 'F')
         fputs("[H1] injected startup failure; cpu=1 joined without publishing readiness\n", stderr);
     return 0;
@@ -620,7 +632,10 @@ static int h2_start(void (*drain)(void))
     }
     eligible_cpus = affinity.count;
     fprintf(stderr, "[SMP] available host logical CPUs=%u\n", eligible_cpus);
+    int mapped = host_cpu_at(&affinity, eligible_cpus > 1 ? 1 : 0, &worker.host_cpu);
     host_cpu_affinity_release(&affinity);
+    if (!mapped)
+        return -1;
     if (directed && !install_ipi_signal())
         return -1;
 
