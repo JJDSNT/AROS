@@ -228,6 +228,12 @@ static const char *kernel_functions[] =
 
 static const struct HostedIPI *hosted_ipi;
 static ULONG hosted_boot_polling;
+static ULONG hosted_affinity_capacity;
+
+ULONG core_HostedAffinityCapacity(void)
+{
+    return __atomic_load_n(&hosted_affinity_capacity, __ATOMIC_ACQUIRE);
+}
 unsigned int hosted_cpu_local;
 unsigned int hosted_exec_slots;
 
@@ -419,7 +425,6 @@ struct HostedExecCheck
 {
     struct Task *task;
     const ULONG *affinity;
-    ULONG cpuCount;
     BOOL direct;
     BOOL live;
     BOOL observed;
@@ -516,7 +521,8 @@ static void hosted_run_bootstrap(void *arg)
     struct Task *task = check->task;
     struct ETask *et = task->tc_UnionETask.tc_ETask;
     ULONG cpu = krnIPIPortThisCPU();
-    if (cpu >= check->cpuCount || !krnCPUMaskTestBit(check->affinity, cpu) ||
+    struct KernelBase *KernelBase = getKernelBase();
+    if (!KrnCPUInMask(cpu, (void *)check->affinity) ||
         !(task->tc_Flags & TF_ETASK) || !et ||
         !et->et_RegFrame || !et->et_UniqueID ||
         et->et_TaskMsgPort.mp_SigTask != task || task->tc_State != TS_READY)
@@ -574,7 +580,7 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     task->tc_SPReg = (APTR)((IPTR)task->tc_SPUpper & ~(IPTR)(AROS_STACKALIGN - 1));
 
     const ULONG words = krnCPUMaskWords(capacity);
-    ULONG *affinity = AllocMem((IPTR)words * sizeof(*affinity), MEMF_PUBLIC | MEMF_CLEAR);
+    void *affinity = KrnAllocCPUMask();
     if (!affinity)
     {
         krn_DisposeBootstrapTask(task, KernelBase, SysBase);
@@ -582,7 +588,7 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     }
 
     struct HostedExecCheck check = {
-        .task = task, .affinity = affinity, .cpuCount = capacity,
+        .task = task, .affinity = affinity,
         .direct = run != NULL, .live = live
     };
     const struct TagItem tags[] = {
@@ -591,7 +597,7 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     };
     if (!PrepareContext(task, hosted_bootstrap_entry, krn_HostedReturnBootstrap, tags, SysBase))
     {
-        FreeMem(affinity, (IPTR)words * sizeof(*affinity));
+        KrnFreeCPUMask(affinity);
         krn_DisposeBootstrapTask(task, KernelBase, SysBase);
         return FALSE;
     }
@@ -606,14 +612,21 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     BOOL rejected = TRUE;
     if (run)
     {
-        krnCPUMaskSetBit(affinity, 0);
+        KrnGetCPUMask(0, affinity);
         rejected = run(hosted_run_bootstrap, &check) && !check.observed;
         AROS_HOST_BARRIER
-        affinity[0] = 0;
+        KrnClearCPUMask(affinity);
     }
 
-    krnCPUMaskSetBit(affinity, 1);
-    BOOL boot_excluded = !krnCPUMaskTestBit(affinity, 0);
+    KrnGetCPUMask(1, affinity);
+    BOOL boot_excluded = !KrnCPUInMask(0, affinity);
+    BOOL selectors_ok = !KrnCPUInMask(0, NULL) &&
+        KrnCPUInMask(1, (void *)TASKAFFINITY_ANY) &&
+        !KrnCPUInMask(capacity, (void *)TASKAFFINITY_ANY) &&
+        !KrnCPUInMask(0, (void *)TASKAFFINITY_ALL_BUT_SELF) &&
+        KrnCPUInMask(1, (void *)TASKAFFINITY_ALL_BUT_SELF);
+    /* Out-of-range writes must leave the selected CPUs intact. */
+    KrnGetCPUMask(capacity, affinity);
     struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_check_exec_slots };
     IPTR arg = (IPTR)&check;
 
@@ -626,14 +639,15 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     else
         ran = krnIPICall(&hook, affinity, words, FALSE, 1, &arg) == 1;
 
-    BOOL verified = rejected && boot_excluded && ran && check.observed && boot.ThisTask == GET_THIS_TASK &&
+    BOOL verified = rejected && selectors_ok && boot_excluded && ran && check.observed && boot.ThisTask == GET_THIS_TASK &&
         boot.IDNestCnt == IDNESTCOUNT_GET && boot.TDNestCnt == TDNESTCOUNT_GET &&
         boot.Quantum == SCHEDQUANTUM_GET && boot.Elapsed == SCHEDELAPSED_GET &&
         boot.SysFlags == SysBase->SysFlags;
-    FreeMem(affinity, (IPTR)words * sizeof(*affinity));
+    KrnFreeCPUMask(affinity);
     krn_DisposeBootstrapTask(task, KernelBase, SysBase);
     if (verified)
     {
+        nbug("[H3] kernel CPU-mask API passed bootstrap and selector checks\n");
         nbug("[H3] bootstrap affinity selected guest CPU 1 and excluded CPU 0\n");
         if (run)
             nbug("[H3] secondary entered its Exec bootstrap outside the IPI handler\n");
@@ -662,6 +676,7 @@ static BOOL hosted_ipi_test(void)
     }
     if (!krnIPICallInit(capacity))
         return FALSE;
+    __atomic_store_n(&hosted_affinity_capacity, capacity, __ATOMIC_RELEASE);
     nbug("[H2] shared IPI queue capacity=%u\n", capacity);
     __atomic_store_n(&hosted_boot_polling, 1, __ATOMIC_RELEASE);
     ULONG sent = krnIPICall(&hook, &mask, 1, FALSE, 1, &arg);
@@ -866,7 +881,9 @@ int core_Start(void *libc)
                     hosted_ipi->exec_state)
                     __atomic_store_n(&hosted_exec_slots, 1, __ATOMIC_RELEASE);
             }
-            if (h2 > 0 && hosted_ipi_test())
+            BOOL ipi_ok = h2 > 0 && hosted_ipi_test();
+            __atomic_store_n(&hosted_affinity_capacity, 0, __ATOMIC_RELEASE);
+            if (ipi_ok)
             {
                 if (HostIFace->Version < HOSTINTERFACE_CONTEXT_VERSION ||
                     cpu_SetupLocalAccounting())

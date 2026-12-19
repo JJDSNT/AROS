@@ -23,4 +23,14 @@ static inline BOOL krnCPUMaskTestBit(const ULONG *mask, ULONG cpu)
     return (mask[cpu / 32] & ((ULONG)1 << (cpu % 32))) != 0;
 }
 
+#ifdef AROS_LINUX_HOSTED_IPI
+ULONG core_HostedAffinityCapacity(void);
+
+static inline BOOL krnCPUMaskIsStorage(const void *mask)
+{
+    return mask && (IPTR)mask != TASKAFFINITY_ANY &&
+           (IPTR)mask != TASKAFFINITY_ALL_BUT_SELF;
+}
+#endif
+
 #endif

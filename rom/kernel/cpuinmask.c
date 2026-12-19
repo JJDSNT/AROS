@@ -8,6 +8,10 @@
 #include <aros/libcall.h>
 
 #include <kernel_base.h>
+#ifdef AROS_LINUX_HOSTED_IPI
+#include <kernel_cpumask.h>
+#include <kernel_ipiport.h>
+#endif
 
 /*****************************************************************************
 
@@ -54,7 +58,19 @@
 {
     AROS_LIBFUNC_INIT
 
-    /* The actual implementation is entirely architecture-specific */
+#ifdef AROS_LINUX_HOSTED_IPI
+    ULONG cpus = core_HostedAffinityCapacity();
+    if (cpus)
+    {
+        if (id >= cpus || !mask)
+            return FALSE;
+        if ((IPTR)mask == TASKAFFINITY_ANY)
+            return TRUE;
+        if ((IPTR)mask == TASKAFFINITY_ALL_BUT_SELF)
+            return id != krnIPIPortThisCPU();
+        return krnCPUMaskTestBit(mask, id);
+    }
+#endif
     return TRUE;
 
     AROS_LIBFUNC_EXIT

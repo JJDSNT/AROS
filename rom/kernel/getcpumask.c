@@ -8,6 +8,9 @@
 #include <aros/libcall.h>
 
 #include <kernel_base.h>
+#ifdef AROS_LINUX_HOSTED_IPI
+#include <kernel_cpumask.h>
+#endif
 
 /*****************************************************************************
 
@@ -51,7 +54,10 @@
 {
     AROS_LIBFUNC_INIT
 
-    /* The actual implementation is entirely architecture-specific */
+#ifdef AROS_LINUX_HOSTED_IPI
+    if (id < core_HostedAffinityCapacity() && krnCPUMaskIsStorage(mask))
+        krnCPUMaskSetBit(mask, id);
+#endif
     return;
 
     AROS_LIBFUNC_EXIT
