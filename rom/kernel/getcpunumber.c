@@ -48,7 +48,12 @@
     AROS_LIBFUNC_INIT
 
     /* The actual implementation is entirely architecture-specific */
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+    extern ULONG core_HostedOnlineCPUNumber(void);
+    return core_HostedOnlineCPUNumber();
+#else
     return 0;
+#endif
 
     AROS_LIBFUNC_EXIT
 }

@@ -236,6 +236,13 @@ unsigned int hosted_cpu_local;
 unsigned int hosted_exec_slots;
 #if defined(__AROSEXEC_SMP__)
 struct HostedExecState hosted_boot_exec;
+static ULONG hosted_online_cpus = 1;
+
+ULONG core_HostedOnlineCPUCount(void)
+{
+    return __atomic_load_n(&hosted_online_cpus, __ATOMIC_ACQUIRE);
+}
+
 #endif
 
 struct HostedExecState *core_SecondaryExecState(void)
@@ -279,6 +286,16 @@ ULONG krnIPIPortThisCPU(void)
 {
     return hosted_ipi ? hosted_ipi->cpu() : 0;
 }
+
+#if defined(__AROSEXEC_SMP__)
+ULONG core_HostedOnlineCPUNumber(void)
+{
+    if (!__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
+        return 0;
+    ULONG cpu = krnIPIPortThisCPU();
+    return cpu < core_HostedOnlineCPUCount() ? cpu : 0;
+}
+#endif
 
 BOOL krnIPIPortAcquireTarget(ULONG cpu)
 {
@@ -743,7 +760,9 @@ AROS_UFH3(IPTR, hosted_check_running,
     (void)object;
     (void)message;
 
-    *seen = krnIPIPortThisCPU() == 0 && core_HostedCheckBootstrapRunning(task, TRUE);
+    struct KernelBase *KernelBase = getKernelBase();
+    *seen = KrnGetCPUNumber() == 0 && KrnGetCPUCount() == 2 &&
+        core_HostedCheckBootstrapRunning(task, TRUE);
     return 0;
 
     AROS_USERFUNC_EXIT
@@ -778,7 +797,8 @@ static void hosted_bootstrap_entry(struct HostedExecCheck *check)
         struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_check_running };
         BOOL seen = FALSE;
         IPTR args[] = { (IPTR)task, (IPTR)&seen };
-        if (krnIPICallCPU(&hook, 0, FALSE, 2, args) != 1 || !seen)
+        if (KrnGetCPUNumber() != 1 || KrnGetCPUCount() != 2 ||
+            krnIPICallCPU(&hook, 0, FALSE, 2, args) != 1 || !seen)
             return;
     }
 #endif
@@ -845,6 +865,7 @@ static void hosted_run_bootstrap(void *arg)
     ULONG flags = krnIPIPortIntrDisable();
     SUPERVISOR_ENTER;
     core_HostedBootstrapRunning(task, cpu, TRUE);
+    __atomic_store_n(&hosted_online_cpus, cpu + 1, __ATOMIC_RELEASE);
     SUPERVISOR_LEAVE;
     krnIPIPortIntrRestore(flags);
 #else
@@ -856,6 +877,7 @@ static void hosted_run_bootstrap(void *arg)
 #if defined(__AROSEXEC_SMP__)
     flags = krnIPIPortIntrDisable();
     SUPERVISOR_ENTER;
+    __atomic_store_n(&hosted_online_cpus, 1, __ATOMIC_RELEASE);
     core_HostedBootstrapRunning(task, cpu, FALSE);
     SUPERVISOR_LEAVE;
     krnIPIPortIntrRestore(flags);
@@ -975,8 +997,12 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
 #if defined(__AROSEXEC_SMP__)
     if (!core_HostedCheckBootstrapRunning(task, FALSE))
         return FALSE;
+    verified = verified && KrnGetCPUCount() == 1 && KrnGetCPUNumber() == 0;
     if (verified && live)
+    {
         nbug("[SMP] CPU 0 observed the CPU 1 bootstrap on TaskRunning and verified its removal\n");
+        nbug("[SMP] kernel CPU queries tracked secondary admission and withdrawal\n");
+    }
 #endif
     krn_DisposeBootstrapTask(task, KernelBase, SysBase);
     if (verified)
