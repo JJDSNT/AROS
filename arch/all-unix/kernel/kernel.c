@@ -623,8 +623,16 @@ struct HostedExecCheck
     BOOL direct;
     BOOL live;
     BOOL observed;
+#if defined(__AROSEXEC_SMP__)
+    struct Task *peer;
+    ULONG peer_ran;
+    BOOL switched;
+#endif
 };
 
+#if defined(__AROSEXEC_SMP__)
+static ULONG hosted_dispatch_probe;
+#endif
 static struct Task *hosted_return_task;
 static ULONG hosted_return_result;
 static BOOL hosted_test_signal_return;
@@ -638,7 +646,8 @@ static void hosted_ipi_signal_return(void *frame)
 #if defined(__AROSEXEC_SMP__)
     /* Startup diagnostics have transport admission but no scheduler ownership. */
     if (__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE) &&
-        !__atomic_load_n(&hosted_boot_polling, __ATOMIC_ACQUIRE) &&
+        (!__atomic_load_n(&hosted_boot_polling, __ATOMIC_ACQUIRE) ||
+         (cpu == 1 && __atomic_load_n(&hosted_dispatch_probe, __ATOMIC_ACQUIRE))) &&
         cpu < KrnGetCPUCount() && GET_THIS_TASK && FLAG_SCHEDSWITCH_ISSET)
     {
         SUPERVISOR_ENTER;
@@ -747,6 +756,7 @@ asm(
 #if defined(__AROSEXEC_SMP__)
 void core_HostedBootstrapRunning(struct Task *task, ULONG cpu, BOOL enter);
 BOOL core_HostedCheckBootstrapRunning(struct Task *task, BOOL expected);
+BOOL core_HostedQueueDispatchProbe(struct Task *task, BOOL enter);
 
 AROS_UFH3(IPTR, hosted_check_running,
     AROS_UFHA(struct IPIHook *, call, A0),
@@ -801,6 +811,74 @@ static BOOL hosted_check_quantum(void)
     FLAG_SCHEDSWITCH_CLEAR;
     SCHEDELAPSED_SET(0);
     return stopped && expired;
+}
+
+static void hosted_peer_entry(struct HostedExecCheck *check)
+{
+    struct KernelBase *KernelBase = getKernelBase();
+    if (GET_THIS_TASK != check->peer || KrnGetCPUNumber() != 1 ||
+        !hosted_ipi->disarm_quantum() ||
+        !hosted_ipi->arm_quantum(5000000, hosted_quantum_expired))
+        krnPanic(KernelBase, "Could not arm the second hosted dispatch probe quantum");
+    AROS_HOST_BARRIER
+    *hosted_ipi->context_errno() = 83;
+    AROS_HOST_BARRIER
+    asm volatile("movq %0, %%xmm15" :: "r"((UQUAD)0xd760691ab98e10fc));
+    __atomic_store_n(&check->peer_ran, 1, __ATOMIC_RELEASE);
+
+    /* Only the timer can return execution to the first task. */
+    for (ULONG spin = 0; spin < 10000000; spin++)
+        asm volatile("pause" ::: "memory");
+    krnPanic(KernelBase, "Secondary dispatch probe failed to switch back");
+}
+
+static BOOL hosted_check_dispatch(struct HostedExecCheck *check)
+{
+    struct KernelBase *KernelBase = getKernelBase();
+    ULONG flags = krnIPIPortIntrDisable();
+    SUPERVISOR_ENTER;
+    BOOL queued = core_HostedQueueDispatchProbe(check->peer, TRUE);
+    SUPERVISOR_LEAVE;
+    krnIPIPortIntrRestore(flags);
+    if (!queued)
+        return FALSE;
+
+    SCHEDQUANTUM_SET(SCHEDQUANTUM_VALUE);
+    SCHEDELAPSED_SET(SCHEDQUANTUM_GET);
+    __atomic_store_n(&hosted_dispatch_probe, 1, __ATOMIC_RELEASE);
+    int *host_errno = hosted_ipi->context_errno();
+    AROS_HOST_BARRIER
+    int saved_errno = *host_errno;
+    *host_errno = 37;
+    const UQUAD xmm_expected = 0x3a1f78c065b4e2d9ULL;
+    UQUAD xmm_restored;
+    /* Hosted kernel C code does not use SSE registers. */
+    asm volatile("movq %0, %%xmm15" :: "r"(xmm_expected) : "memory");
+    int armed = hosted_ipi->arm_quantum(5000000, hosted_quantum_expired);
+    AROS_HOST_BARRIER
+    for (ULONG spin = 0; armed && spin < 10000000 &&
+         !__atomic_load_n(&check->peer_ran, __ATOMIC_ACQUIRE); spin++)
+        asm volatile("pause" ::: "memory");
+
+    asm volatile("movq %%xmm15, %0" : "=r"(xmm_restored) :: "memory");
+    int restored_errno = *host_errno;
+    flags = krnIPIPortIntrDisable();
+    __atomic_store_n(&hosted_dispatch_probe, 0, __ATOMIC_RELEASE);
+    int stopped = armed && hosted_ipi->disarm_quantum();
+    AROS_HOST_BARRIER
+    SUPERVISOR_ENTER;
+    BOOL removed = core_HostedQueueDispatchProbe(check->peer, FALSE);
+    SUPERVISOR_LEAVE;
+    krnIPIPortIntrRestore(flags);
+    if (!removed)
+        krnPanic(KernelBase, "Secondary dispatch probe did not release its peer");
+
+    FLAG_SCHEDQUANTUM_CLEAR;
+    FLAG_SCHEDSWITCH_CLEAR;
+    *host_errno = saved_errno;
+    return stopped && GET_THIS_TASK == check->task && restored_errno == 37 &&
+        xmm_restored == xmm_expected &&
+        __atomic_load_n(&check->peer_ran, __ATOMIC_ACQUIRE);
 }
 #endif
 
@@ -876,6 +954,15 @@ static void hosted_bootstrap_entry(struct HostedExecCheck *check)
         if (!owns_lock || KrnSpinIsLocked(&lock))
             return;
     }
+
+#if defined(__AROSEXEC_SMP__)
+    if (check->peer)
+    {
+        check->switched = hosted_check_dispatch(check);
+        if (!check->switched)
+            return;
+    }
+#endif
 
     /* Keep the nesting probe from enabling host IRQs on this CPU. */
     if (check->direct)
@@ -963,13 +1050,11 @@ AROS_UFH3(IPTR, hosted_check_exec_slots,
     AROS_USERFUNC_EXIT
 }
 
-static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL live,
-                                   ULONG capacity)
+static struct Task *hosted_create_task_with_stack(struct KernelBase *KernelBase)
 {
-    struct KernelBase *KernelBase = getKernelBase();
     struct Task *task = krn_CreateBootstrapTask(1, KernelBase, SysBase);
     if (!task)
-        return FALSE;
+        return NULL;
 
     struct MemList stackRequest = {
         .ml_NumEntries = 1,
@@ -981,13 +1066,24 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     if (!stack)
     {
         krn_DisposeBootstrapTask(task, KernelBase, SysBase);
-        return FALSE;
+        return NULL;
     }
 
     AddTail(&task->tc_MemEntry, &stack->ml_Node);
     task->tc_SPLower = stack->ml_ME[0].me_Addr;
     task->tc_SPUpper = (UBYTE *)task->tc_SPLower + stack->ml_ME[0].me_Length;
     task->tc_SPReg = (APTR)((IPTR)task->tc_SPUpper & ~(IPTR)(AROS_STACKALIGN - 1));
+
+    return task;
+}
+
+static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL live,
+                                   ULONG capacity)
+{
+    struct KernelBase *KernelBase = getKernelBase();
+    struct Task *task = hosted_create_task_with_stack(KernelBase);
+    if (!task)
+        return FALSE;
 
     const ULONG words = krnCPUMaskWords(capacity);
     void *affinity = Exec_AllocTaskCPUMask(task, SysBase);
@@ -1011,6 +1107,26 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
         krn_DisposeBootstrapTask(task, KernelBase, SysBase);
         return FALSE;
     }
+
+#if defined(__AROSEXEC_SMP__)
+    if (live && hosted_test_signal_return &&
+        HostIFace->Version >= HOSTINTERFACE_QUANTUM_VERSION)
+    {
+        check.peer = hosted_create_task_with_stack(KernelBase);
+        void *peer_mask = check.peer ? Exec_AllocTaskCPUMask(check.peer, SysBase) : NULL;
+        if (!peer_mask || !PrepareContext(check.peer, hosted_peer_entry,
+            krn_HostedReturnBootstrap, tags, SysBase))
+        {
+            if (check.peer)
+                krn_DisposeBootstrapTask(check.peer, KernelBase, SysBase);
+            krn_DisposeBootstrapTask(task, KernelBase, SysBase);
+            return FALSE;
+        }
+        KrnClearCPUMask(peer_mask);
+        KrnGetCPUMask(1, peer_mask);
+        check.peer->tc_IDNestCnt = -1;
+    }
+#endif
 
     const struct HostedExecState boot = {
         .ThisTask = GET_THIS_TASK, .Quantum = SCHEDQUANTUM_GET,
@@ -1057,6 +1173,15 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     if (!core_HostedCheckBootstrapRunning(task, FALSE))
         return FALSE;
     verified = verified && KrnGetCPUCount() == 1 && KrnGetCPUNumber() == 0;
+    if (check.peer)
+    {
+        if (!core_HostedCheckBootstrapRunning(check.peer, FALSE))
+            return FALSE;
+        krn_DisposeBootstrapTask(check.peer, KernelBase, SysBase);
+        verified = verified && check.switched;
+        if (verified)
+            nbug("[SMP] CPU 1 preempted both bootstrap tasks and resumed the first context\n");
+    }
     if (verified && live)
     {
         nbug("[SMP] CPU 0 observed the CPU 1 bootstrap on TaskRunning and verified its removal\n");

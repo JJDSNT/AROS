@@ -198,6 +198,30 @@ struct Task *core_Dispatch(void)
 #include <kernel_globals.h>
 
 #if defined(__AROSEXEC_SMP__)
+BOOL core_HostedQueueDispatchProbe(struct Task *task, BOOL enter)
+{
+    struct IntExecBase *exec = PrivExecBase(SysBase);
+    BOOL changed = FALSE;
+    KrnSpinLock(&exec->TaskReadySpinLock, NULL, SPINLOCK_MODE_WRITE);
+    if (enter)
+    {
+        /* The boot CPU polls IPIs while the probe owns the ready queue. */
+        if (IsListEmpty(&SysBase->TaskReady))
+        {
+            Enqueue(&SysBase->TaskReady, &task->tc_Node);
+            changed = TRUE;
+        }
+    }
+    else if (GetHead(&SysBase->TaskReady) == &task->tc_Node &&
+             GetSucc(&task->tc_Node) == NULL && task->tc_State == TS_READY)
+    {
+        REMOVE(&task->tc_Node);
+        changed = TRUE;
+    }
+    KrnSpinUnLock(&exec->TaskReadySpinLock);
+    return changed;
+}
+
 void core_HostedBootstrapRunning(struct Task *task, ULONG cpu, BOOL enter)
 {
     struct IntExecBase *exec = PrivExecBase(SysBase);
@@ -292,10 +316,11 @@ struct Task *core_Dispatch(void)
 #endif
 
     static BOOL reported, idle_reported;
+    BOOL boot_cpu = KrnGetCPUNumber() == 0;
     struct Task *task = hosted_x86_dispatch();
     if (task)
     {
-        if (!reported)
+        if (boot_cpu && !reported)
         {
             reported = TRUE;
             nbug("[H3] shared x86 scheduler dispatched an Exec task on CPU 0\n");
@@ -303,7 +328,7 @@ struct Task *core_Dispatch(void)
         if (task->tc_Flags & TF_LAUNCH)
             AROS_UFC1NR(void, task->tc_Launch, AROS_UFCA(struct ExecBase *, SysBase, A6));
     }
-    else if (!idle_reported)
+    else if (boot_cpu && !idle_reported)
     {
         idle_reported = TRUE;
         nbug("[H3] shared x86 scheduler returned to hosted idle\n");

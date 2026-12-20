@@ -143,7 +143,7 @@ void cpu_Switch(regs_t *regs)
     int accounted = HostIFace->host_GetTime(task_clock, &seconds, &ns) == 0;
 
 #if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
-    if (__atomic_load_n(&hosted_check_stack, __ATOMIC_RELAXED))
+    if (core_HostedOnlineCPUNumber() == 0 && __atomic_load_n(&hosted_check_stack, __ATOMIC_RELAXED))
     {
         char marker;
         core_CheckSignalStack(&marker);
