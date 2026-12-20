@@ -69,7 +69,10 @@
     struct IntETask *iet;
     APTR cur, fresh = NULL;
     BOOL any = ((IPTR)affinity == TASKAFFINITY_ANY);
-    BOOL kick = FALSE;
+    BOOL kickSource = FALSE;
+#if defined(AROS_LINUX_HOSTED_IPI)
+    cpuid_t sourceCPU = 0;
+#endif
     int i, count;
 
     if (!task)
@@ -129,7 +132,12 @@
 
     if ((IPTR)cur != TASKAFFINITY_ANY && task->tc_State == TS_RUN &&
         !KrnCPUInMask(iet->iet_CpuNumber, cur))
-        kick = TRUE;
+    {
+        kickSource = TRUE;
+#if defined(AROS_LINUX_HOSTED_IPI)
+        sourceCPU = iet->iet_CpuNumber;
+#endif
+    }
 
     EXEC_SPINLOCK_UNLOCK(&iet->iet_TaskLock);
     Enable();
@@ -138,8 +146,24 @@
     if (fresh)
         KrnFreeCPUMask(fresh);
 
-    if (kick)
+#if defined(AROS_LINUX_HOSTED_IPI)
+    /* A ready task may have no CPU to run it until this new mask is
+     * announced. Kick eligible CPUs for every accepted affinity change. */
+    KrnScheduleCPU(cur);
+    if (kickSource)
+    {
+        void *sourceMask = KrnAllocCPUMask();
+        if (sourceMask)
+        {
+            KrnGetCPUMask(sourceCPU, sourceMask);
+            KrnScheduleCPU(sourceMask);
+            KrnFreeCPUMask(sourceMask);
+        }
+    }
+#else
+    if (kickSource)
         KrnScheduleCPU(cur);
+#endif
 
     return TRUE;
 #else

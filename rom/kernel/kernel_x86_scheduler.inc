@@ -49,6 +49,15 @@ BOOL core_Schedule(void)
         }
         else if (!(task->tc_Flags & TF_EXCEPT))
         {
+#if defined(__AROSEXEC_SMP__) && defined(AROS_LINUX_HOSTED_IPI)
+            if ((task->tc_State == TS_RUN) &&
+                (PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity) &&
+                GetIntETask(task) &&
+                !KRN_SCHED_CPU_IN_MASK(cpuNo, GetIntETask(task)->iet_CpuAffinity))
+                corereschedule = TRUE;
+            else
+            {
+#endif
 #if defined(__AROSEXEC_SMP__)
             KrnSpinLock(&PrivExecBase(SysBase)->TaskReadySpinLock, NULL,
                         SPINLOCK_MODE_READ);
@@ -89,6 +98,9 @@ BOOL core_Schedule(void)
 #if defined(__AROSEXEC_SMP__)
             KrnSpinUnLock(&PrivExecBase(SysBase)->TaskReadySpinLock);
 #endif
+#if defined(__AROSEXEC_SMP__) && defined(AROS_LINUX_HOSTED_IPI)
+            }
+#endif
         }
 
 #if defined(__AROSEXEC_SMP__)
@@ -121,6 +133,9 @@ void core_Switch(void)
     BOOL doSwitch = TRUE;
 #if defined(__AROSEXEC_SMP__)
     BOOL park;
+#if defined(AROS_LINUX_HOSTED_IPI)
+    void *migrationAffinity = NULL;
+#endif
 #endif
 
     DSCHED(bug("[Kernel]" DEBUGFUNCCOLOR_SET " %s()" DEBUGCOLOR_RESET "\n", __func__);)
@@ -297,7 +312,20 @@ void core_Switch(void)
     }
 
 #if defined(__AROSEXEC_SMP__)
+#if defined(AROS_LINUX_HOSTED_IPI)
+    /* The destination may have handled SetTaskAffinity()'s first kick
+     * before this task left TaskRunning. Wake it again after publication. */
+    if ((newState == TS_READY) &&
+        (PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity) &&
+        GetIntETask(task) &&
+        !KRN_SCHED_CPU_IN_MASK(cpuNo, GetIntETask(task)->iet_CpuAffinity))
+        migrationAffinity = GetIntETask(task)->iet_CpuAffinity;
+    if (migrationAffinity)
+        KrnScheduleCPU(migrationAffinity);
     KrnSpinUnLock(&PrivExecBase(SysBase)->TaskRunningSpinLock);
+#else
+    KrnSpinUnLock(&PrivExecBase(SysBase)->TaskRunningSpinLock);
+#endif
 #endif
 
     if (showAlert)
