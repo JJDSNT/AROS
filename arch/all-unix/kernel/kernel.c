@@ -818,12 +818,15 @@ static BOOL hosted_check_quantum(void)
     return stopped && expired;
 }
 
-static void hosted_boot_work(void *arg)
+static void hosted_boot_compute(struct HostedExecCheck *check)
 {
-    struct HostedExecCheck *check = arg;
     struct KernelBase *KernelBase = getKernelBase();
-    if (!check->boot_task || FindTask(NULL) != check->boot_task ||
-        KrnIsSuper() || KrnGetCPUNumber() != 0)
+    struct Task *task = check->boot_task;
+    IPTR sp;
+    asm volatile("movq %%rsp,%0" : "=r"(sp));
+    if (FindTask(NULL) != task || KrnIsSuper() || KrnGetCPUNumber() != 0 ||
+        !KrnCPUInMask(0, Exec_GetTaskCPUMask(task)) ||
+        sp < (IPTR)task->tc_SPLower || sp >= (IPTR)task->tc_SPUpper)
         return;
 
     for (ULONG spin = 0; spin < 50000000 &&
@@ -838,6 +841,30 @@ static void hosted_boot_work(void *arg)
         __atomic_add_fetch(&check->boot_progress, 1, __ATOMIC_RELAXED);
         asm volatile("pause" ::: "memory");
     }
+}
+
+static void hosted_boot_work(void *arg)
+{
+    struct HostedExecCheck *check = arg;
+    struct KernelBase *KernelBase = getKernelBase();
+    struct Task *task = check->boot_task;
+    if (GET_THIS_TASK)
+        return;
+
+    ULONG flags = krnIPIPortIntrDisable();
+    SUPERVISOR_ENTER;
+    core_HostedBootstrapRunning(task, 0, TRUE);
+    SUPERVISOR_LEAVE;
+    krnIPIPortIntrRestore(flags);
+
+    struct AROSCPUContext *ctx = GetETask(task)->et_RegFrame;
+    krn_HostedEnterBootstrap(ctx->regs.rsp, ctx->regs.rip, ctx->regs.rdi);
+
+    flags = krnIPIPortIntrDisable();
+    SUPERVISOR_ENTER;
+    core_HostedBootstrapRunning(task, 0, FALSE);
+    SUPERVISOR_LEAVE;
+    krnIPIPortIntrRestore(flags);
 }
 
 static void hosted_peer_entry(struct HostedExecCheck *check)
@@ -918,9 +945,14 @@ static BOOL hosted_check_dispatch(struct HostedExecCheck *check)
     FLAG_SCHEDQUANTUM_CLEAR;
     FLAG_SCHEDSWITCH_CLEAR;
     *host_errno = saved_errno;
-    return stopped && GET_THIS_TASK == check->task && restored_errno == 37 &&
+    BOOL resumed = stopped && GET_THIS_TASK == check->task && restored_errno == 37 &&
         xmm_restored == xmm_expected &&
         __atomic_load_n(&check->peer_ran, __ATOMIC_ACQUIRE);
+    if (!resumed)
+        nbug("[SMP] dispatch probe resume failed: timer=%u task=%u errno=%u xmm=%u peer=%u\n",
+             stopped, GET_THIS_TASK == check->task, restored_errno == 37,
+             xmm_restored == xmm_expected, __atomic_load_n(&check->peer_ran, __ATOMIC_RELAXED));
+    return resumed;
 }
 #endif
 
@@ -1092,9 +1124,9 @@ AROS_UFH3(IPTR, hosted_check_exec_slots,
     AROS_USERFUNC_EXIT
 }
 
-static struct Task *hosted_create_task_with_stack(struct KernelBase *KernelBase)
+static struct Task *hosted_create_task_with_stack(struct KernelBase *KernelBase, ULONG cpu)
 {
-    struct Task *task = krn_CreateBootstrapTask(1, KernelBase, SysBase);
+    struct Task *task = krn_CreateBootstrapTask(cpu, KernelBase, SysBase);
     if (!task)
         return NULL;
 
@@ -1123,7 +1155,7 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
                                    ULONG capacity)
 {
     struct KernelBase *KernelBase = getKernelBase();
-    struct Task *task = hosted_create_task_with_stack(KernelBase);
+    struct Task *task = hosted_create_task_with_stack(KernelBase, 1);
     if (!task)
         return FALSE;
 
@@ -1154,7 +1186,7 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     if (live && hosted_test_signal_return &&
         HostIFace->Version >= HOSTINTERFACE_QUANTUM_VERSION)
     {
-        check.peer = hosted_create_task_with_stack(KernelBase);
+        check.peer = hosted_create_task_with_stack(KernelBase, 1);
         void *peer_mask = check.peer ? Exec_AllocTaskCPUMask(check.peer, SysBase) : NULL;
         if (!peer_mask || !PrepareContext(check.peer, hosted_peer_entry,
             krn_HostedReturnBootstrap, tags, SysBase))
@@ -1169,7 +1201,22 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
         check.peer->tc_IDNestCnt = -1;
         check.overlap_probe = HostIFace->Version >= HOSTINTERFACE_OVERLAP_VERSION &&
             hosted_ipi->run_secondary_with_boot_work && hosted_ipi->eligible_cpus() > 1;
-        check.boot_task = GET_THIS_TASK;
+        if (check.overlap_probe)
+        {
+            check.boot_task = hosted_create_task_with_stack(KernelBase, 0);
+            void *boot_mask = check.boot_task ? Exec_AllocTaskCPUMask(check.boot_task, SysBase) : NULL;
+            if (!boot_mask || !PrepareContext(check.boot_task, hosted_boot_compute,
+                krn_HostedReturnBootstrap, tags, SysBase))
+            {
+                if (check.boot_task)
+                    krn_DisposeBootstrapTask(check.boot_task, KernelBase, SysBase);
+                krn_DisposeBootstrapTask(check.peer, KernelBase, SysBase);
+                krn_DisposeBootstrapTask(task, KernelBase, SysBase);
+                return FALSE;
+            }
+            KrnClearCPUMask(boot_mask);
+            KrnGetCPUMask(0, boot_mask);
+        }
     }
 #endif
 
@@ -1223,11 +1270,20 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     if (!core_HostedCheckBootstrapRunning(task, FALSE))
         return FALSE;
     verified = verified && KrnGetCPUCount() == 1 && KrnGetCPUNumber() == 0;
+    if (check.boot_task)
+    {
+        if (!core_HostedCheckBootstrapRunning(check.boot_task, FALSE))
+            return FALSE;
+        krn_DisposeBootstrapTask(check.boot_task, KernelBase, SysBase);
+    }
     if (check.peer)
     {
         if (!core_HostedCheckBootstrapRunning(check.peer, FALSE))
             return FALSE;
         krn_DisposeBootstrapTask(check.peer, KernelBase, SysBase);
+        if (check.overlap_probe && !__atomic_load_n(&check.peer_overlap, __ATOMIC_ACQUIRE))
+            nbug("[SMP] no overlap observed: ready=%u boot progress=%u peer=%u\n",
+                 check.secondary_ready, check.boot_progress, check.peer_ran);
         verified = verified && check.switched &&
             (!check.overlap_probe || __atomic_load_n(&check.peer_overlap, __ATOMIC_ACQUIRE));
         if (verified)
