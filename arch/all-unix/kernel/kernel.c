@@ -608,6 +608,61 @@ struct HostedExecCheck
     BOOL observed;
 };
 
+static struct Task *hosted_return_task;
+static ULONG hosted_return_result;
+static BOOL hosted_test_signal_return;
+
+static void hosted_ipi_signal_return(void *frame)
+{
+    struct Task *task = __atomic_load_n(&hosted_return_task, __ATOMIC_ACQUIRE);
+    if (!task || krnIPIPortThisCPU() != 1 || !FLAG_SCHEDSWITCH_ISSET)
+        return;
+
+    regs_t *regs = frame;
+    IPTR sp = SP(regs);
+    BOOL valid = GET_THIS_TASK == task && PC(regs) &&
+        sp >= (IPTR)task->tc_SPLower && sp < (IPTR)task->tc_SPUpper;
+    FLAG_SCHEDSWITCH_CLEAR;
+    __atomic_store_n(&hosted_return_result, valid ? 1 : 2, __ATOMIC_RELAXED);
+}
+
+AROS_UFH3(IPTR, hosted_request_secondary_switch,
+    AROS_UFHA(struct IPIHook *, call, A0),
+    AROS_UFHA(APTR, object, A2),
+    AROS_UFHA(APTR, message, A1))
+{
+    AROS_USERFUNC_INIT
+
+    (void)call;
+    (void)object;
+    (void)message;
+    KrnScheduleCPU((void *)TASKAFFINITY_ALL_BUT_SELF);
+    return 0;
+
+    AROS_USERFUNC_EXIT
+}
+
+static BOOL hosted_check_signal_return(struct Task *task)
+{
+    struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_request_secondary_switch };
+    __atomic_store_n(&hosted_return_result, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&hosted_return_task, task, __ATOMIC_RELEASE);
+
+    BOOL sent = krnIPICallCPU(&hook, 0, FALSE, 0, NULL) == 1;
+    ULONG observed = 0;
+    for (ULONG spin = 0; sent && spin < 10000000 && !observed; spin++)
+    {
+        asm volatile("pause" ::: "memory");
+        observed = __atomic_load_n(&hosted_return_result, __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&hosted_return_task, NULL, __ATOMIC_RELEASE);
+
+    if (observed != 1)
+        return FALSE;
+    nbug("[H3] reschedule signal captured the secondary Exec task context\n");
+    return TRUE;
+}
+
 extern void *Exec_GetTaskCPUMask(struct Task *task);
 extern void *Exec_AllocTaskCPUMask(struct Task *task, struct ExecBase *SysBase);
 extern BOOL PrepareContext(struct Task *, APTR, APTR,
@@ -664,6 +719,9 @@ static void hosted_bootstrap_entry(struct HostedExecCheck *check)
         if (krnIPICall(&hook, &boot_mask, 1, FALSE, 1, &arg) != 1 || observed != 0)
             return;
     }
+
+    if (check->live && hosted_test_signal_return && !hosted_check_signal_return(task))
+        return;
 
     if (check->live)
     {
@@ -1079,8 +1137,13 @@ int core_Start(void *libc)
     if (HostIFace->Version >= HOSTINTERFACE_H2_VERSION && HostIFace->h2)
     {
         hosted_ipi = HostIFace->h2;
-        int h2 = hosted_ipi->start(hosted_ipi_drain);
+        BOOL context_return = HostIFace->Version >= HOSTINTERFACE_IPI_RETURN_VERSION &&
+            hosted_ipi->start_with_return;
+        int h2 = context_return ?
+            hosted_ipi->start_with_return(hosted_ipi_drain, hosted_ipi_signal_return) :
+            hosted_ipi->start(hosted_ipi_drain);
         AROS_HOST_BARRIER
+        hosted_test_signal_return = context_return && h2 == 2;
         if (h2 != 0)
         {
 #if defined(__AROSEXEC_SMP__)

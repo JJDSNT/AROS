@@ -14,6 +14,7 @@
 #define HOSTINTERFACE_HANDOFF_VERSION 14
 #define HOSTINTERFACE_LIVE_HANDOFF_VERSION 15
 #define HOSTINTERFACE_SCHED_STACK_VERSION 16
+#define HOSTINTERFACE_IPI_RETURN_VERSION 17
 
 struct HostedExecState;
 
@@ -38,6 +39,8 @@ struct HostedIPI
     int (*finish_secondary)(void (*entry)(void *), void *arg);
     int (*run_secondary)(void (*entry)(void *), void *arg);
     int (*install_boot_stack)(void);
+    /* Called after the directed signal drain has restored interrupted errno. */
+    int (*start_with_return)(void (*drain)(void), void (*on_return)(void *));
 };
 
 struct HostInterface

@@ -62,6 +62,7 @@ struct H1Worker
 
 static struct H1Worker worker;
 static void (*ipi_drain)(void);
+static void (*ipi_return)(void *);
 static void (*secondary_entry)(void *);
 static void *secondary_arg;
 enum SecondaryRequest { SECONDARY_IDLE, SECONDARY_RUN, SECONDARY_FINISH };
@@ -183,7 +184,6 @@ static void drain_on_cpu(void)
 static void h2_signal(int signo, siginfo_t *info, void *context)
 {
     char marker;
-    (void)context;
     if (!ipi_participant || signo != ipi_signal || info->si_code != SI_TKILL ||
         info->si_pid != ipi_process)
         return;
@@ -196,6 +196,8 @@ static void h2_signal(int signo, siginfo_t *info, void *context)
 
     atomic_fetch_or_explicit(&ipi_signal_served, 1U << cpu->number, memory_order_relaxed);
     drain_on_cpu();
+    if (ipi_return && cpu->supervisor_depth == 0)
+        ipi_return(context);
 }
 
 static int install_ipi_signal(void)
@@ -621,7 +623,7 @@ static unsigned int h2_eligible_cpus(void)
     return eligible_cpus;
 }
 
-static int h2_start(void (*drain)(void))
+static int h2_start_with_return(void (*drain)(void), void (*on_return)(void *))
 {
     const char *mode = getenv("AROS_HOSTED_H2");
     if (!mode || !mode[0])
@@ -653,6 +655,7 @@ static int h2_start(void (*drain)(void))
     }
 
     ipi_drain = drain;
+    ipi_return = on_return;
     if (!start_worker())
     {
         if (syscall(SYS_arch_prctl, ARCH_SET_GS, boot_gs) != 0)
@@ -676,6 +679,11 @@ static int h2_start(void (*drain)(void))
 
     atomic_store_explicit(&senders, 0, memory_order_release);
     return directed ? 2 : 1;
+}
+
+static int h2_start(void (*drain)(void))
+{
+    return h2_start_with_return(drain, NULL);
 }
 
 static void h2_on_exit(void (*deactivate)(void))
@@ -714,5 +722,6 @@ const struct HostedIPI Host_H2_IPI =
     .eligible_cpus = h2_eligible_cpus,
     .finish_secondary = h2_finish_secondary,
     .run_secondary = h2_run_secondary,
+    .start_with_return = h2_start_with_return,
 };
 #endif
