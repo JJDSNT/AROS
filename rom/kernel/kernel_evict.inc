@@ -5,15 +5,15 @@
 #if defined(__AROSEXEC_SMP__) && defined(FLAG_SCHEDEVICT_SET)
 #include <proto/kernel.h>
 #include <aros/types/spinlock_s.h>
-/* Hosted kernel translation units have already included glibc time types.
- * Keep the fixed-width AROS ETask time members distinct from those types. */
-#define timespec aros_timespec
-#define timeval aros_timeval
-#define __time_t aros___time_t
+#if defined(AROS_LINUX_HOSTED_IPI)
+extern BOOL kernel_TaskEvictionPending(struct Task *task);
+#define CORE_TASK_EVICTION_PENDING(task) kernel_TaskEvictionPending(task)
+#else
 #include "etask.h"
-#undef __time_t
-#undef timeval
-#undef timespec
+#define CORE_TASK_EVICTION_PENDING(task) \
+    ((task)->tc_Flags & TF_ETASK) && \
+    IntETask((task)->tc_UnionETask.tc_ETask)->iet_Evict
+#endif
 #include "exec_intern.h"
 
 /*
@@ -36,15 +36,13 @@
 static BOOL core_EvictTask(regs_t *regs)
 {
     struct Task *task;
-    struct IntETask *iet;
 
     if (FLAG_SCHEDEVICT_ISSET)
         return FALSE;
 
     task = GET_THIS_TASK;
     if (!task || (__atomic_load_n(&task->tc_State, __ATOMIC_ACQUIRE) != TS_REMOVED) ||
-        !(task->tc_Flags & TF_ETASK) || !(iet = IntETask(task->tc_UnionETask.tc_ETask)) ||
-        !iet->iet_Evict)
+        !CORE_TASK_EVICTION_PENDING(task))
         return FALSE;
 
     cpu_Switch(regs);
