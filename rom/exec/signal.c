@@ -334,8 +334,8 @@ void Exec_SignalSlow(struct Task *task, ULONG signalSet, struct ExecBase *SysBas
                 krnSysCallReschedTask(task, TS_READY);
             }
 
-            /* Has it a higher priority than the running task? */
-            if ((targetPri > thisTask->tc_Node.ln_Pri) && (thisTask->tc_State == TS_RUN))
+            /* An idle CPU checks TaskReady on return from the interrupt. */
+            if (thisTask && targetPri > thisTask->tc_Node.ln_Pri && thisTask->tc_State == TS_RUN)
             {
                 D(bug("[Exec] %s: Task has higher priority ...\n", __func__);)
                 /*
