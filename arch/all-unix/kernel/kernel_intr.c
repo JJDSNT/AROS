@@ -17,6 +17,10 @@
 #include "kernel_intern.h"
 #include "kernel_unix.h"
 
+#include <kernel_evict.inc>
+#undef KernelBase
+#undef D
+
 #define D(x)
 
 /*
@@ -44,6 +48,9 @@ void core_ExitInterrupt(regs_t *regs)
 void core_RescheduleInterrupt(regs_t *regs)
 {
 #endif
+    if (core_EvictTask(regs))
+        return;
+
     /* If task switching is disabled, do nothing */
     if (TDNESTCOUNT_GET < 0)
     {
@@ -94,6 +101,11 @@ void core_SysCall(int sig, regs_t *regs)
     D(bug("[KRN] %s()\n", __func__));
 
     SUPERVISOR_ENTER;
+    if (core_EvictTask(regs))
+    {
+        SUPERVISOR_LEAVE;
+        return;
+    }
 
     krnRunIRQHandlers(KernelBase, sig);
 
@@ -127,7 +139,7 @@ void core_SysCall(int sig, regs_t *regs)
         break;
 
     case TS_TOMBSTONED:
-        /* Only CPU 0 is online; the reaper cannot run before dispatch. */
+        /* A self-removing task has already unlinked itself. */
         HOSTED_EXEC_FIELD(ThisTask) = NULL;
         __atomic_store_n(&task->tc_State, TS_INVALID, __ATOMIC_RELEASE);
         /* Fall through */
