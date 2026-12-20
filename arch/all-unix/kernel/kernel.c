@@ -226,6 +226,7 @@ static const char *kernel_functions[] =
 
 static const struct HostedIPI *hosted_ipi;
 static ULONG hosted_boot_polling;
+static ULONG hosted_runtime_ipi;
 static ULONG hosted_affinity_capacity;
 
 ULONG core_HostedAffinityCapacity(void)
@@ -281,6 +282,9 @@ static void hosted_stop_local_cpu(void)
     __atomic_store_n(&hosted_cpu_local, 0, __ATOMIC_RELEASE);
 }
 static void hosted_ipi_drain(void);
+#if defined(__AROSEXEC_SMP__)
+static void hosted_probe_runtime_request(void);
+#endif
 
 ULONG krnIPIPortThisCPU(void)
 {
@@ -300,7 +304,8 @@ ULONG core_HostedOnlineCPUNumber(void)
 BOOL krnIPIPortAcquireTarget(ULONG cpu)
 {
     return hosted_ipi &&
-        (cpu != 0 || __atomic_load_n(&hosted_boot_polling, __ATOMIC_ACQUIRE)) &&
+        (cpu != 0 || __atomic_load_n(&hosted_boot_polling, __ATOMIC_ACQUIRE) ||
+         __atomic_load_n(&hosted_runtime_ipi, __ATOMIC_ACQUIRE)) &&
         hosted_ipi->acquire(cpu);
 }
 
@@ -348,6 +353,10 @@ BOOL core_HostedScheduleCPUs(void *mask, struct KernelBase *KernelBase)
     ULONG self = krnIPIPortThisCPU();
     BOOL local = !mask || KrnCPUInMask(self, mask);
 
+    if (self == 0 && mask == (void *)TASKAFFINITY_ALL_BUT_SELF &&
+        __atomic_load_n(&hosted_runtime_ipi, __ATOMIC_ACQUIRE))
+        krnIPIPost(1, KRN_IPIF_RESCHED);
+
     if (capacity > 1 && hosted_ipi && __atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
     {
         for (ULONG cpu = 0; cpu < capacity; cpu++)
@@ -362,7 +371,15 @@ static void hosted_ipi_drain(void)
     ULONG pending = krnIPIAck(KRN_IPIF_CALL | KRN_IPIF_RESCHED);
 
     if (pending & KRN_IPIF_RESCHED)
-        FLAG_SCHEDSWITCH_SET;
+    {
+#if defined(__AROSEXEC_SMP__)
+        if (__atomic_load_n(&hosted_runtime_ipi, __ATOMIC_ACQUIRE) &&
+            krnIPIPortThisCPU() == 1 && !GET_THIS_TASK)
+            hosted_probe_runtime_request();
+        else
+#endif
+            FLAG_SCHEDSWITCH_SET;
+    }
     if (pending & KRN_IPIF_CALL)
         krnIPICallDrain();
 }
@@ -641,6 +658,32 @@ static ULONG hosted_dispatch_probe;
 static struct Task *hosted_return_task;
 static ULONG hosted_return_result;
 static BOOL hosted_test_signal_return;
+
+#if defined(__AROSEXEC_SMP__)
+AROS_UFH3(IPTR, hosted_runtime_ipi_ack,
+    AROS_UFHA(struct IPIHook *, call, A0),
+    AROS_UFHA(APTR, object, A2),
+    AROS_UFHA(APTR, message, A1))
+{
+    AROS_USERFUNC_INIT
+    (void)call;
+    (void)object;
+    (void)message;
+    if (krnIPIPortThisCPU() == 0)
+        nbug("[SMP] post-bootstrap directed IPI round trip completed\n");
+    return 0;
+    AROS_USERFUNC_EXIT
+}
+
+static struct Hook hosted_runtime_ack_hook = { .h_Entry = (HOOKFUNC)hosted_runtime_ipi_ack };
+static ULONG hosted_runtime_probe_sent;
+
+static void hosted_probe_runtime_request(void)
+{
+    if (!__atomic_exchange_n(&hosted_runtime_probe_sent, 1, __ATOMIC_ACQ_REL))
+        krnIPICallCPU(&hosted_runtime_ack_hook, 0, TRUE, 0, NULL);
+}
+#endif
 
 static void hosted_ipi_signal_return(void *frame)
 {
@@ -1348,7 +1391,7 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     return verified;
 }
 
-static BOOL hosted_ipi_test(void)
+static BOOL hosted_ipi_test(BOOL retain_endpoint)
 {
     struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_ipi_roundtrip };
     ULONG mask = 2;
@@ -1403,6 +1446,9 @@ static BOOL hosted_ipi_test(void)
     if (hosted_cpu_local)
         nbug("[H3] kernel supervisor depth verified on both CPUs\n");
 
+    if (retain_endpoint)
+        return TRUE;
+
     hosted_ipi->close();
     if (krnIPICall(&hook, &mask, 1, FALSE, 1, &arg) != 0)
         return FALSE;
@@ -1421,6 +1467,9 @@ int core_Start(void *libc)
     struct PlatformData *pd = KernelBase->kb_PlatformData;
     APTR HostLibBase;
     struct sigaction sa = {};
+#ifdef AROS_LINUX_HOSTED_IPI
+    BOOL retain_endpoint = FALSE;
+#endif
     const struct SignalTranslation *s;
     sigset_t tmp_mask;
     ULONG r;
@@ -1579,7 +1628,15 @@ int core_Start(void *libc)
             hosted_ipi->start_with_return(hosted_ipi_drain, hosted_ipi_signal_return) :
             hosted_ipi->start(hosted_ipi_drain);
         AROS_HOST_BARRIER
-        hosted_test_signal_return = context_return && h2 == 2;
+        hosted_test_signal_return = context_return && h2 >= 2;
+        retain_endpoint = h2 == 3;
+#if !defined(__AROSEXEC_SMP__)
+        if (retain_endpoint)
+        {
+            hosted_ipi->close();
+            return FALSE;
+        }
+#endif
         if (h2 != 0)
         {
 #if defined(__AROSEXEC_SMP__)
@@ -1601,7 +1658,7 @@ int core_Start(void *libc)
                     hosted_ipi->exec_state)
                     __atomic_store_n(&hosted_exec_slots, 1, __ATOMIC_RELEASE);
             }
-            BOOL ipi_ok = h2 > 0 && hosted_ipi_test();
+            BOOL ipi_ok = h2 > 0 && hosted_ipi_test(retain_endpoint);
             __atomic_store_n(&hosted_affinity_capacity, 0, __ATOMIC_RELEASE);
             if (!ipi_ok || (HostIFace->Version >= HOSTINTERFACE_CONTEXT_VERSION &&
                 !cpu_SetupLocalAccounting()))
@@ -1636,6 +1693,8 @@ int core_Start(void *libc)
         return FALSE;
     }
     nbug("[SMP] Exec scheduler affinity active on one online CPU\n");
+    if (retain_endpoint)
+        __atomic_store_n(&hosted_runtime_ipi, 1, __ATOMIC_RELEASE);
 #endif
     return TRUE;
 }

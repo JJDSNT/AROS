@@ -146,7 +146,8 @@ static int install_boot_stack(void)
 static int prepare_boot_stack(void)
 {
     const char *mode = getenv("AROS_HOSTED_H2");
-    if (!mode || (strcmp(mode, "queue") != 0 && strcmp(mode, "signal") != 0))
+    if (!mode || (strcmp(mode, "queue") != 0 && strcmp(mode, "signal") != 0 &&
+                  strcmp(mode, "runtime-signal") != 0))
         return 0;
 
     return install_boot_stack();
@@ -734,7 +735,8 @@ static int h2_start_with_return(void (*drain)(void), void (*on_return)(void *))
     const char *mode = getenv("AROS_HOSTED_H2");
     if (!mode || !mode[0])
         return 0;
-    int directed = strcmp(mode, "signal") == 0;
+    int runtime = strcmp(mode, "runtime-signal") == 0;
+    int directed = runtime || strcmp(mode, "signal") == 0;
     if ((!directed && strcmp(mode, "queue") != 0) || !atomic_is_lock_free(&senders))
         return -1;
     struct HostCpuAffinity affinity;
@@ -784,7 +786,7 @@ static int h2_start_with_return(void (*drain)(void), void (*on_return)(void *))
     }
 
     atomic_store_explicit(&senders, 0, memory_order_release);
-    return directed ? 2 : 1;
+    return runtime ? 3 : directed ? 2 : 1;
 }
 
 static int h2_start(void (*drain)(void))
