@@ -769,6 +769,41 @@ AROS_UFH3(IPTR, hosted_check_running,
 }
 #endif
 
+#if defined(__AROSEXEC_SMP__)
+static void hosted_quantum_expired(void)
+{
+    SCHEDELAPSED_SET(0);
+    FLAG_SCHEDQUANTUM_SET;
+    FLAG_SCHEDSWITCH_SET;
+}
+
+static BOOL hosted_check_quantum(void)
+{
+    SCHEDELAPSED_SET(1);
+    int armed = hosted_ipi->arm_quantum(5000000, hosted_quantum_expired);
+    AROS_HOST_BARRIER
+    if (!armed)
+    {
+        SCHEDELAPSED_SET(0);
+        return FALSE;
+    }
+
+    ULONG observed = 0;
+    for (ULONG spin = 0; spin < 10000000 && !observed; spin++)
+    {
+        asm volatile("pause" ::: "memory");
+        observed = !!FLAG_SCHEDQUANTUM_ISSET;
+    }
+    int stopped = hosted_ipi->disarm_quantum();
+    AROS_HOST_BARRIER
+    BOOL expired = observed && FLAG_SCHEDSWITCH_ISSET && !SCHEDELAPSED_GET;
+    FLAG_SCHEDQUANTUM_CLEAR;
+    FLAG_SCHEDSWITCH_CLEAR;
+    SCHEDELAPSED_SET(0);
+    return stopped && expired;
+}
+#endif
+
 static void hosted_bootstrap_entry(struct HostedExecCheck *check)
 {
     struct KernelBase *KernelBase = getKernelBase();
@@ -820,6 +855,15 @@ static void hosted_bootstrap_entry(struct HostedExecCheck *check)
 
     if (check->live && hosted_test_signal_return && !hosted_check_signal_return(task))
         return;
+#if defined(__AROSEXEC_SMP__)
+    if (check->live && hosted_test_signal_return &&
+        HostIFace->Version >= HOSTINTERFACE_QUANTUM_VERSION)
+    {
+        if (!hosted_check_quantum())
+            return;
+        nbug("[SMP] CPU 1 thread timer expired its Exec quantum\n");
+    }
+#endif
 
     if (check->live)
     {

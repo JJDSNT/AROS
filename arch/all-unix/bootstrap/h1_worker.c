@@ -18,6 +18,7 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <threads.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "hostinterface.h"
@@ -36,6 +37,9 @@ struct H1CPU
     int *host_errno;
     stack_t alternate;
     struct HostedExecState exec;
+    int quantum_timer;
+    volatile sig_atomic_t quantum_cookie;
+    _Atomic(void (*)(void)) quantum_expire;
 };
 
 struct H1Ready
@@ -184,8 +188,11 @@ static void drain_on_cpu(void)
 static void h2_signal(int signo, siginfo_t *info, void *context)
 {
     char marker;
-    if (!ipi_participant || signo != ipi_signal || info->si_code != SI_TKILL ||
-        info->si_pid != ipi_process)
+    if (!ipi_participant || signo != ipi_signal)
+        return;
+
+    int timer = info->si_code == SI_TIMER;
+    if (!timer && (info->si_code != SI_TKILL || info->si_pid != ipi_process))
         return;
 
     struct H1CPU *cpu = local_cpu();
@@ -194,10 +201,66 @@ static void h2_signal(int signo, siginfo_t *info, void *context)
     if (address < start || address - start >= cpu->alternate.ss_size)
         _exit(EXIT_FAILURE);
 
-    atomic_fetch_or_explicit(&ipi_signal_served, 1U << cpu->number, memory_order_relaxed);
-    drain_on_cpu();
+    if (timer)
+    {
+        void (*expire)(void) = atomic_load_explicit(&cpu->quantum_expire, memory_order_acquire);
+        if (!expire || info->si_value.sival_int != cpu->quantum_cookie)
+            return;
+        int saved_errno = *cpu->host_errno;
+        expire();
+        *cpu->host_errno = saved_errno;
+    }
+    else
+    {
+        atomic_fetch_or_explicit(&ipi_signal_served, 1U << cpu->number, memory_order_relaxed);
+        drain_on_cpu();
+    }
     if (ipi_return && cpu->supervisor_depth == 0)
         ipi_return(context);
+}
+
+static int h2_arm_quantum(unsigned int ns, void (*expire)(void))
+{
+    if (!ipi_participant || ns == 0 || !expire)
+        return 0;
+
+    struct H1CPU *cpu = local_cpu();
+    if (!cpu->number || !atomic_is_lock_free(&cpu->quantum_expire) ||
+        atomic_load_explicit(&cpu->quantum_expire, memory_order_relaxed) ||
+        cpu->quantum_cookie == INT_MAX)
+        return 0;
+
+    struct sigevent event = {
+        .sigev_notify = SIGEV_THREAD_ID,
+        .sigev_signo = ipi_signal,
+        .sigev_value.sival_int = ++cpu->quantum_cookie,
+        ._sigev_un._tid = (pid_t)syscall(SYS_gettid),
+    };
+    const struct itimerspec quantum = {
+        .it_value = { .tv_sec = ns / 1000000000U, .tv_nsec = ns % 1000000000U },
+    };
+
+    /* Raw Linux timer IDs avoid a bootstrap dependency on librt. */
+    if (syscall(SYS_timer_create, CLOCK_THREAD_CPUTIME_ID, &event, &cpu->quantum_timer) != 0)
+        return 0;
+    atomic_store_explicit(&cpu->quantum_expire, expire, memory_order_release);
+    if (syscall(SYS_timer_settime, cpu->quantum_timer, 0, &quantum, NULL) == 0)
+        return 1;
+
+    atomic_store_explicit(&cpu->quantum_expire, NULL, memory_order_release);
+    if (syscall(SYS_timer_delete, cpu->quantum_timer) != 0)
+        _Exit(EXIT_FAILURE);
+    return 0;
+}
+
+static int h2_disarm_quantum(void)
+{
+    struct H1CPU *cpu = local_cpu();
+    if (!atomic_exchange_explicit(&cpu->quantum_expire, NULL, memory_order_acq_rel))
+        return 0;
+    if (syscall(SYS_timer_delete, cpu->quantum_timer) != 0)
+        _Exit(EXIT_FAILURE);
+    return 1;
 }
 
 static int install_ipi_signal(void)
@@ -723,5 +786,7 @@ const struct HostedIPI Host_H2_IPI =
     .finish_secondary = h2_finish_secondary,
     .run_secondary = h2_run_secondary,
     .start_with_return = h2_start_with_return,
+    .arm_quantum = h2_arm_quantum,
+    .disarm_quantum = h2_disarm_quantum,
 };
 #endif
