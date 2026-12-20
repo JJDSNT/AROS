@@ -16,6 +16,7 @@
 #define HOSTINTERFACE_SCHED_STACK_VERSION 16
 #define HOSTINTERFACE_IPI_RETURN_VERSION 17
 #define HOSTINTERFACE_QUANTUM_VERSION 18
+#define HOSTINTERFACE_OVERLAP_VERSION 19
 
 struct HostedExecState;
 
@@ -44,6 +45,7 @@ struct HostedIPI
     int (*start_with_return)(void (*drain)(void), void (*on_return)(void *));
     int (*arm_quantum)(unsigned int ns, void (*expire)(void));
     int (*disarm_quantum)(void);
+    int (*run_secondary_with_boot_work)(void (*entry)(void *), void (*boot_work)(void *), void *arg);
 };
 
 struct HostInterface

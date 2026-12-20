@@ -61,7 +61,7 @@ static struct HostInterface _HostIFace =
 {
     AROS_ARCHITECTURE,
 #if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
-    HOSTINTERFACE_QUANTUM_VERSION,
+    HOSTINTERFACE_OVERLAP_VERSION,
 #else
     HOSTINTERFACE_VERSION,
 #endif

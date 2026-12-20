@@ -502,7 +502,7 @@ static int stop_worker(void)
 }
 
 /* The boot thread submits one bounded entry and retains the worker until it returns. */
-static int h2_run_secondary(void (*entry)(void *), void *arg)
+static int h2_run_secondary_common(void (*entry)(void *), void (*boot_work)(void *), void *arg)
 {
     if (h2_cpu() != 0 || !entry || !h2_acquire(1))
         return 0;
@@ -524,6 +524,8 @@ static int h2_run_secondary(void (*entry)(void *), void *arg)
     secondary_arg = arg;
     atomic_store_explicit(&secondary_request, SECONDARY_RUN, memory_order_release);
     notify_secondary();
+    if (boot_work)
+        boot_work(arg);
     while (atomic_load_explicit(&secondary_request, memory_order_acquire) != SECONDARY_IDLE)
     {
         if (!ipi_signal)
@@ -541,6 +543,47 @@ static int h2_run_secondary(void (*entry)(void *), void *arg)
     secondary_arg = NULL;
     h2_release(1);
     return 1;
+}
+
+static int h2_run_secondary(void (*entry)(void *), void *arg)
+{
+    return h2_run_secondary_common(entry, NULL, arg);
+}
+
+static int h2_run_secondary_with_boot_work(void (*entry)(void *),
+                                          void (*boot_work)(void *), void *arg)
+{
+    struct HostCpuAffinity original;
+    unsigned int cpu;
+
+    if (!ipi_signal || !host_cpu_affinity(&original))
+        return 0;
+    if (original.count < 2 || !host_cpu_at(&original, 0, &cpu) || cpu == worker.host_cpu ||
+        !host_cpu_pin(cpu))
+    {
+        host_cpu_affinity_release(&original);
+        return 0;
+    }
+
+    int ran = host_cpu_running_on(cpu) && h2_run_secondary_common(entry, boot_work, arg) &&
+        host_cpu_running_on(cpu);
+    int restored = syscall(SYS_sched_setaffinity, 0, original.map_size, original.words) == 0;
+    struct HostCpuAffinity current;
+    if (restored && host_cpu_affinity(&current))
+    {
+        restored = current.word_count == original.word_count &&
+            memcmp(current.words, original.words, original.word_count * sizeof(*original.words)) == 0;
+        host_cpu_affinity_release(&current);
+    }
+    else
+        restored = 0;
+    host_cpu_affinity_release(&original);
+    if (!restored)
+        _Exit(EXIT_FAILURE);
+    if (ran)
+        fprintf(stderr, "[SMP] overlap placement Linux CPUs %u and %u; boot affinity restored\n",
+                cpu, worker.host_cpu);
+    return ran;
 }
 
 /* EOF hands the worker directly to the entry point after draining IPIs. */
@@ -788,5 +831,6 @@ const struct HostedIPI Host_H2_IPI =
     .start_with_return = h2_start_with_return,
     .arm_quantum = h2_arm_quantum,
     .disarm_quantum = h2_disarm_quantum,
+    .run_secondary_with_boot_work = h2_run_secondary_with_boot_work,
 };
 #endif

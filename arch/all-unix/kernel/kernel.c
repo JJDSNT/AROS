@@ -627,6 +627,11 @@ struct HostedExecCheck
     struct Task *peer;
     ULONG peer_ran;
     BOOL switched;
+    BOOL overlap_probe;
+    ULONG secondary_ready;
+    ULONG boot_progress;
+    ULONG peer_overlap;
+    struct Task *boot_task;
 #endif
 };
 
@@ -813,9 +818,44 @@ static BOOL hosted_check_quantum(void)
     return stopped && expired;
 }
 
+static void hosted_boot_work(void *arg)
+{
+    struct HostedExecCheck *check = arg;
+    struct KernelBase *KernelBase = getKernelBase();
+    if (!check->boot_task || FindTask(NULL) != check->boot_task ||
+        KrnIsSuper() || KrnGetCPUNumber() != 0)
+        return;
+
+    for (ULONG spin = 0; spin < 50000000 &&
+         !__atomic_load_n(&check->secondary_ready, __ATOMIC_ACQUIRE); spin++)
+        asm volatile("pause" ::: "memory");
+    if (!__atomic_load_n(&check->secondary_ready, __ATOMIC_ACQUIRE))
+        return;
+
+    for (ULONG spin = 0; spin < 50000000 &&
+         !__atomic_load_n(&check->peer_overlap, __ATOMIC_ACQUIRE); spin++)
+    {
+        __atomic_add_fetch(&check->boot_progress, 1, __ATOMIC_RELAXED);
+        asm volatile("pause" ::: "memory");
+    }
+}
+
 static void hosted_peer_entry(struct HostedExecCheck *check)
 {
     struct KernelBase *KernelBase = getKernelBase();
+    if (check->overlap_probe)
+    {
+        ULONG start = __atomic_load_n(&check->boot_progress, __ATOMIC_ACQUIRE);
+        for (ULONG spin = 0; spin < 50000000; spin++)
+        {
+            if (__atomic_load_n(&check->boot_progress, __ATOMIC_ACQUIRE) != start)
+            {
+                __atomic_store_n(&check->peer_overlap, 1, __ATOMIC_RELEASE);
+                break;
+            }
+            asm volatile("pause" ::: "memory");
+        }
+    }
     if (GET_THIS_TASK != check->peer || KrnGetCPUNumber() != 1 ||
         !hosted_ipi->disarm_quantum() ||
         !hosted_ipi->arm_quantum(5000000, hosted_quantum_expired))
@@ -845,6 +885,8 @@ static BOOL hosted_check_dispatch(struct HostedExecCheck *check)
 
     SCHEDQUANTUM_SET(SCHEDQUANTUM_VALUE);
     SCHEDELAPSED_SET(SCHEDQUANTUM_GET);
+    if (check->overlap_probe)
+        __atomic_store_n(&check->secondary_ready, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&hosted_dispatch_probe, 1, __ATOMIC_RELEASE);
     int *host_errno = hosted_ipi->context_errno();
     AROS_HOST_BARRIER
@@ -1125,6 +1167,9 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
         KrnClearCPUMask(peer_mask);
         KrnGetCPUMask(1, peer_mask);
         check.peer->tc_IDNestCnt = -1;
+        check.overlap_probe = HostIFace->Version >= HOSTINTERFACE_OVERLAP_VERSION &&
+            hosted_ipi->run_secondary_with_boot_work && hosted_ipi->eligible_cpus() > 1;
+        check.boot_task = GET_THIS_TASK;
     }
 #endif
 
@@ -1159,7 +1204,12 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     BOOL ran;
     if (run)
     {
-        ran = run(hosted_run_bootstrap, &check);
+#if defined(__AROSEXEC_SMP__)
+        if (check.overlap_probe)
+            ran = hosted_ipi->run_secondary_with_boot_work(hosted_run_bootstrap, hosted_boot_work, &check);
+        else
+#endif
+            ran = run(hosted_run_bootstrap, &check);
         AROS_HOST_BARRIER
     }
     else
@@ -1178,9 +1228,14 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
         if (!core_HostedCheckBootstrapRunning(check.peer, FALSE))
             return FALSE;
         krn_DisposeBootstrapTask(check.peer, KernelBase, SysBase);
-        verified = verified && check.switched;
+        verified = verified && check.switched &&
+            (!check.overlap_probe || __atomic_load_n(&check.peer_overlap, __ATOMIC_ACQUIRE));
         if (verified)
+        {
             nbug("[SMP] CPU 1 preempted both bootstrap tasks and resumed the first context\n");
+            if (check.overlap_probe)
+                nbug("[SMP] CPU 0 and CPU 1 bootstrap tasks overlapped on distinct Linux CPUs\n");
+        }
     }
     if (verified && live)
     {
