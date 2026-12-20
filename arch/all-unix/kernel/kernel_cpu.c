@@ -140,9 +140,6 @@ void cpu_Switch(regs_t *regs)
     D(PRINT_SC(regs));
 
     int saved_errno = *context_errno(KernelBase->kb_PlatformData);
-#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
-    core_HostedCancelDispatchQuantum();
-#endif
     int accounted = HostIFace->host_GetTime(task_clock, &seconds, &ns) == 0;
 
 #if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
@@ -179,6 +176,10 @@ void cpu_Dispatch(regs_t *regs)
     uint64_t seconds, ns;
     struct Task *task;
     sigset_t sigs;
+
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+    core_HostedCancelDispatchQuantum();
+#endif
 
     /* This macro relies on 'pd' being present */
     SIGEMPTYSET(&sigs);
