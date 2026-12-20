@@ -48,7 +48,10 @@ void core_ExitInterrupt(regs_t *regs)
             /* Run task scheduling sequence */
             if (core_Schedule())
             {
-                cpu_Switch(regs);
+#if defined(__AROSEXEC_SMP__)
+                if (GET_THIS_TASK)
+#endif
+                    cpu_Switch(regs);
                 cpu_Dispatch(regs);
             }
         }
@@ -85,6 +88,15 @@ void core_SysCall(int sig, regs_t *regs)
     SUPERVISOR_ENTER;
 
     krnRunIRQHandlers(KernelBase, sig);
+
+#if defined(__AROSEXEC_SMP__)
+    /* An idle dispatch may already be waiting in the outer signal frame. */
+    if (!task)
+    {
+        SUPERVISOR_LEAVE;
+        return;
+    }
+#endif
 
     switch(task->tc_State)
     {

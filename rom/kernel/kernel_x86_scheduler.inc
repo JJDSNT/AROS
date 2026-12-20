@@ -239,6 +239,11 @@ void core_Switch(void)
 
     task->tc_IDNestCnt = IDNESTCOUNT_GET;
 
+#ifdef KRN_SCHED_RELEASE_OUTGOING
+    /* End CPU ownership before making the saved task available to other CPUs. */
+    SET_THIS_TASK_LOCKED(NULL);
+#endif
+
     if (newState == TS_READY)
     {
 #if !defined(__AROSEXEC_SMP__)
@@ -296,14 +301,21 @@ void core_Switch(void)
 #endif
 
     if (showAlert)
+#ifdef KRN_SCHED_RELEASE_OUTGOING
+        /* Its bounds were logged while it was owned. Use the system alert. */
+        Exec_StackProbe(NULL, SysBase);
+#else
         Exec_StackProbe(task, SysBase);
+#endif
 }
 
 /* Dispatch a "new" ready task on this cpu */
 struct Task *core_Dispatch(void)
 {
     struct Task *newtask;
+#ifndef KRN_SCHED_NO_REUSE_OUTGOING
     struct Task *task = GET_THIS_TASK;
+#endif
     BOOL fromReady = FALSE;
 #if defined(__AROSEXEC_SMP__) || (DEBUG > 0)
     cpuid_t cpuNo = KrnGetCPUNumber();
@@ -318,9 +330,11 @@ struct Task *core_Dispatch(void)
      * and other CPUs send their requests for it here, so they are told
      * where "here" is before they can see TS_RUN.
      */
+#ifndef KRN_SCHED_NO_REUSE_OUTGOING
     /* An evicted task is not looked at again: its memory may be gone */
     if (FLAG_SCHEDEVICT_ISSET)
         task = NULL;
+#endif
 
     KrnSpinLock(&PrivExecBase(SysBase)->TaskRunningSpinLock, NULL,
                 SPINLOCK_MODE_WRITE);
@@ -432,14 +446,14 @@ struct Task *core_Dispatch(void)
         }
         else if (
 #if defined(__AROSEXEC_SMP__)
-            (task->tc_State == TS_TOMBSTONED ) ||
+            (newtask->tc_State == TS_TOMBSTONED) ||
 #endif
-            (task->tc_State == TS_REMOVED))
+            (newtask->tc_State == TS_REMOVED))
         {
 #if defined(__AROSEXEC_SMP__) || (DEBUG > 0)
             // The task is on its way out ...
             bug("[Kernel:%03u]" DEBUGCOLOR_SET " %s: --> Dispatching finalizing/tombstoned task?" DEBUGCOLOR_RESET "\n", cpuNo, __func__);
-            bug("[Kernel:%03u]" DEBUGCOLOR_SET " %s: --> Task @ 0x%p '%s', state %08X" DEBUGCOLOR_RESET "\n", cpuNo, __func__, task, task->tc_Node.ln_Name, newtask->tc_State);
+            bug("[Kernel:%03u]" DEBUGCOLOR_SET " %s: --> Task @ 0x%p '%s', state %08X" DEBUGCOLOR_RESET "\n", cpuNo, __func__, newtask, newtask->tc_Node.ln_Name, newtask->tc_State);
 #endif
         }
 

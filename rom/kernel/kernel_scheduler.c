@@ -218,6 +218,9 @@ static void hosted_stack_alert(struct Task *task, struct ExecBase *base)
 #define KRN_SCHED_CPU_IN_MASK KrnCPUInMask
 /* Unix returns to its signal wait when no eligible task is ready. */
 #define KRN_SCHED_NO_REUSE_OUTGOING
+#if defined(__AROSEXEC_SMP__)
+#define KRN_SCHED_RELEASE_OUTGOING
+#endif
 #include <kernel_x86_scheduler.inc>
 #undef core_Schedule
 #undef core_Switch
@@ -267,6 +270,12 @@ struct Task *core_Dispatch(void)
     {
         idle_reported = TRUE;
         nbug("[H3] shared x86 scheduler returned to hosted idle\n");
+#if defined(__AROSEXEC_SMP__)
+        if (!GET_THIS_TASK)
+            nbug("[SMP] hosted idle has no current Exec task\n");
+        else
+            nbug("[SMP] hosted idle retained a current Exec task\n");
+#endif
     }
     return task;
 }
