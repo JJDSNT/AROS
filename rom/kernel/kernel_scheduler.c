@@ -197,6 +197,43 @@ struct Task *core_Dispatch(void)
 #include <aros/cpu.h>
 #include <kernel_globals.h>
 
+#if defined(__AROSEXEC_SMP__)
+void core_HostedBootstrapRunning(struct Task *task, BOOL enter)
+{
+    struct IntExecBase *exec = PrivExecBase(SysBase);
+    KrnSpinLock(&exec->TaskRunningSpinLock, NULL, SPINLOCK_MODE_WRITE);
+    if (enter)
+    {
+        GetIntETask(task)->iet_CpuNumber = KrnGetCPUNumber();
+        SET_THIS_TASK_LOCKED(task);
+        __atomic_store_n(&task->tc_State, TS_RUN, __ATOMIC_RELEASE);
+    }
+    else
+    {
+        REMOVE(&task->tc_Node);
+        SET_THIS_TASK_LOCKED(NULL);
+        /* Restore the private descriptor, which goes back to the boot CPU. */
+        task->tc_State = TS_READY;
+    }
+    KrnSpinUnLock(&exec->TaskRunningSpinLock);
+}
+
+BOOL core_HostedCheckBootstrapRunning(struct Task *task, BOOL expected)
+{
+    struct IntExecBase *exec = PrivExecBase(SysBase);
+    BOOL matches = !expected;
+    KrnSpinLock(&exec->TaskRunningSpinLock, NULL, SPINLOCK_MODE_READ);
+    for (struct Node *node = GetHead(&exec->TaskRunning); node; node = GetSucc(node))
+        if (node == &task->tc_Node)
+        {
+            matches = expected && task->tc_State == TS_RUN && GetIntETask(task)->iet_CpuNumber == 1;
+            break;
+        }
+    KrnSpinUnLock(&exec->TaskRunningSpinLock);
+    return matches;
+}
+#endif
+
 static void hosted_stack_alert(struct Task *task, struct ExecBase *base)
 {
     (void)task;

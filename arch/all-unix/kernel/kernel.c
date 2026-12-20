@@ -727,6 +727,29 @@ asm(
     ".size krn_HostedReturnBootstrap,.-krn_HostedReturnBootstrap\n"
 );
 
+#if defined(__AROSEXEC_SMP__)
+void core_HostedBootstrapRunning(struct Task *task, BOOL enter);
+BOOL core_HostedCheckBootstrapRunning(struct Task *task, BOOL expected);
+
+AROS_UFH3(IPTR, hosted_check_running,
+    AROS_UFHA(struct IPIHook *, call, A0),
+    AROS_UFHA(APTR, object, A2),
+    AROS_UFHA(APTR, message, A1))
+{
+    AROS_USERFUNC_INIT
+
+    struct Task *task = (struct Task *)call->ih_Args[0];
+    BOOL *seen = (BOOL *)call->ih_Args[1];
+    (void)object;
+    (void)message;
+
+    *seen = krnIPIPortThisCPU() == 0 && core_HostedCheckBootstrapRunning(task, TRUE);
+    return 0;
+
+    AROS_USERFUNC_EXIT
+}
+#endif
+
 static void hosted_bootstrap_entry(struct HostedExecCheck *check)
 {
     struct KernelBase *KernelBase = getKernelBase();
@@ -748,6 +771,17 @@ static void hosted_bootstrap_entry(struct HostedExecCheck *check)
         if (krnIPICall(&hook, &boot_mask, 1, FALSE, 1, &arg) != 1 || observed != 0)
             return;
     }
+
+#if defined(__AROSEXEC_SMP__)
+    if (check->live)
+    {
+        struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_check_running };
+        BOOL seen = FALSE;
+        IPTR args[] = { (IPTR)task, (IPTR)&seen };
+        if (krnIPICallCPU(&hook, 0, FALSE, 2, args) != 1 || !seen)
+            return;
+    }
+#endif
 
     if (check->live && hosted_test_signal_return && !hosted_check_signal_return(task))
         return;
@@ -807,13 +841,28 @@ static void hosted_run_bootstrap(void *arg)
         et->et_TaskMsgPort.mp_SigTask != task || task->tc_State != TS_READY)
         return;
 
+#if defined(__AROSEXEC_SMP__)
+    ULONG flags = krnIPIPortIntrDisable();
+    SUPERVISOR_ENTER;
+    core_HostedBootstrapRunning(task, TRUE);
+    SUPERVISOR_LEAVE;
+    krnIPIPortIntrRestore(flags);
+#else
     task->tc_State = TS_RUN;
-    /* The diagnostic task is never published to an Exec list. */
     HOSTED_EXEC_FIELD(ThisTask) = task;
+#endif
     struct AROSCPUContext *ctx = et->et_RegFrame;
     krn_HostedEnterBootstrap(ctx->regs.rsp, ctx->regs.rip, ctx->regs.rdi);
+#if defined(__AROSEXEC_SMP__)
+    flags = krnIPIPortIntrDisable();
+    SUPERVISOR_ENTER;
+    core_HostedBootstrapRunning(task, FALSE);
+    SUPERVISOR_LEAVE;
+    krnIPIPortIntrRestore(flags);
+#else
     HOSTED_EXEC_FIELD(ThisTask) = NULL;
     task->tc_State = TS_READY;
+#endif
     check->observed = check->observed && FindTask(NULL) == NULL &&
         IDNESTCOUNT_GET == -1 && TDNESTCOUNT_GET == -1;
 }
@@ -923,6 +972,12 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
         boot.IDNestCnt == IDNESTCOUNT_GET && boot.TDNestCnt == TDNESTCOUNT_GET &&
         boot.Quantum == SCHEDQUANTUM_GET && boot.Elapsed == SCHEDELAPSED_GET &&
         boot.SysFlags == SysBase->SysFlags;
+#if defined(__AROSEXEC_SMP__)
+    if (!core_HostedCheckBootstrapRunning(task, FALSE))
+        return FALSE;
+    if (verified && live)
+        nbug("[SMP] CPU 0 observed the CPU 1 bootstrap on TaskRunning and verified its removal\n");
+#endif
     krn_DisposeBootstrapTask(task, KernelBase, SysBase);
     if (verified)
     {
@@ -1176,9 +1231,12 @@ int core_Start(void *libc)
         if (h2 != 0)
         {
 #if defined(__AROSEXEC_SMP__)
-            hosted_ipi->close();
-            nbug("[SMP] secondary execution is disabled in this build checkpoint\n");
-            return FALSE;
+            if (!context_return || !hosted_ipi->run_secondary)
+            {
+                hosted_ipi->close();
+                nbug("[SMP] bootstrap does not provide the live secondary diagnostic\n");
+                return FALSE;
+            }
 #endif
             if (h2 > 0 && HostIFace->Version >= HOSTINTERFACE_LOCAL_VERSION &&
                 hosted_ipi->supervisor && hosted_ipi->on_exit)
@@ -1193,16 +1251,18 @@ int core_Start(void *libc)
             }
             BOOL ipi_ok = h2 > 0 && hosted_ipi_test();
             __atomic_store_n(&hosted_affinity_capacity, 0, __ATOMIC_RELEASE);
-            if (ipi_ok)
+            if (!ipi_ok || (HostIFace->Version >= HOSTINTERFACE_CONTEXT_VERSION &&
+                !cpu_SetupLocalAccounting()))
             {
-                if (HostIFace->Version < HOSTINTERFACE_CONTEXT_VERSION ||
-                    cpu_SetupLocalAccounting())
-                    return TRUE;
+                nbug("[H2] experimental IPI startup failed\n");
+                return FALSE;
             }
-            nbug("[H2] experimental IPI startup failed\n");
-            return FALSE;
+#if !defined(__AROSEXEC_SMP__)
+            return TRUE;
+#endif
         }
-        hosted_ipi = NULL;
+        else
+            hosted_ipi = NULL;
     }
 #endif
     if (HostIFace->Version >= HOSTINTERFACE_H1_VERSION && HostIFace->h1_start)
