@@ -99,6 +99,8 @@ struct PlatformData
 
 #if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
 ULONG core_HostedOnlineCPUNumber(void);
+void core_HostedCancelDispatchQuantum(void);
+void core_HostedArmDispatchQuantum(void);
 void core_HostedDeviceSignals(struct PlatformData *pd, sigset_t *mask, BOOL block);
 #endif
 

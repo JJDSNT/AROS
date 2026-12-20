@@ -140,6 +140,9 @@ void cpu_Switch(regs_t *regs)
     D(PRINT_SC(regs));
 
     int saved_errno = *context_errno(KernelBase->kb_PlatformData);
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+    core_HostedCancelDispatchQuantum();
+#endif
     int accounted = HostIFace->host_GetTime(task_clock, &seconds, &ns) == 0;
 
 #if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
@@ -210,6 +213,9 @@ void cpu_Dispatch(regs_t *regs)
     else
         setIETPriv1(task, INVALID_CPU_STAMP);
 
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+    core_HostedArmDispatchQuantum();
+#endif
     cpu_DispatchContext(task, regs, pd);
 }
 

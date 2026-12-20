@@ -792,6 +792,39 @@ static void hosted_quantum_expired(void)
     FLAG_SCHEDSWITCH_SET;
 }
 
+static BOOL hosted_can_time_dispatch(void)
+{
+    return core_HostedOnlineCPUNumber() != 0 &&
+        HostIFace->Version >= HOSTINTERFACE_QUANTUM_VERSION &&
+        (__atomic_load_n(&hosted_dispatch_probe, __ATOMIC_ACQUIRE) ||
+         !__atomic_load_n(&hosted_boot_polling, __ATOMIC_ACQUIRE));
+}
+
+void core_HostedCancelDispatchQuantum(void)
+{
+    if (hosted_can_time_dispatch())
+    {
+        hosted_ipi->disarm_quantum();
+        AROS_HOST_BARRIER
+    }
+}
+
+void core_HostedArmDispatchQuantum(void)
+{
+    if (hosted_can_time_dispatch())
+    {
+        struct KernelBase *KernelBase = getKernelBase();
+        ULONG hz = SysBase->VBlankFrequency ? SysBase->VBlankFrequency : 50;
+        UQUAD slice = 1000000000ULL * SCHEDQUANTUM_GET / hz;
+        ULONG duration = __atomic_load_n(&hosted_dispatch_probe, __ATOMIC_ACQUIRE) ?
+            5000000U : (slice > 0xffffffffU ? 0xffffffffU : (ULONG)slice);
+        int armed = hosted_ipi->arm_quantum(duration, hosted_quantum_expired);
+        AROS_HOST_BARRIER
+        if (!armed)
+            krnPanic(KernelBase, "Could not arm the hosted scheduler quantum");
+    }
+}
+
 static BOOL hosted_check_quantum(void)
 {
     SCHEDELAPSED_SET(1);
@@ -883,11 +916,8 @@ static void hosted_peer_entry(struct HostedExecCheck *check)
             asm volatile("pause" ::: "memory");
         }
     }
-    if (GET_THIS_TASK != check->peer || KrnGetCPUNumber() != 1 ||
-        !hosted_ipi->disarm_quantum() ||
-        !hosted_ipi->arm_quantum(5000000, hosted_quantum_expired))
-        krnPanic(KernelBase, "Could not arm the second hosted dispatch probe quantum");
-    AROS_HOST_BARRIER
+    if (GET_THIS_TASK != check->peer || KrnGetCPUNumber() != 1)
+        krnPanic(KernelBase, "Hosted dispatch selected the wrong secondary task");
     *hosted_ipi->context_errno() = 83;
     AROS_HOST_BARRIER
     asm volatile("movq %0, %%xmm15" :: "r"((UQUAD)0xd760691ab98e10fc));
