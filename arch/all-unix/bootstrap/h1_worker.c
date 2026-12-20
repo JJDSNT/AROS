@@ -71,6 +71,9 @@ static void (*secondary_entry)(void *);
 static void *secondary_arg;
 enum SecondaryRequest { SECONDARY_IDLE, SECONDARY_RUN, SECONDARY_FINISH };
 static atomic_uint secondary_request;
+static atomic_uint secondary_stop;
+static int secondary_online_started;
+static struct HostCpuAffinity online_boot_affinity;
 static atomic_uint senders = H2_CLOSED;
 static struct H1CPU boot_cpu;
 static unsigned long boot_gs;
@@ -147,7 +150,7 @@ static int prepare_boot_stack(void)
 {
     const char *mode = getenv("AROS_HOSTED_H2");
     if (!mode || (strcmp(mode, "queue") != 0 && strcmp(mode, "signal") != 0 &&
-                  strcmp(mode, "runtime-signal") != 0))
+                  strcmp(mode, "runtime-signal") != 0 && strcmp(mode, "online-signal") != 0))
         return 0;
 
     return install_boot_stack();
@@ -490,6 +493,11 @@ static int stop_worker(void)
     int result = 1;
     if (ipi_drain)
         h2_close();
+    if (secondary_online_started)
+    {
+        atomic_store_explicit(&secondary_stop, 1, memory_order_release);
+        h2_wake(1);
+    }
     if (worker.stop[1] >= 0)
     {
         close(worker.stop[1]);
@@ -500,6 +508,51 @@ static int stop_worker(void)
     close(worker.stop[0]);
     worker.started = 0;
     return result == 0;
+}
+
+static int h2_start_online(void (*entry)(void *), void *arg)
+{
+    if (!ipi_signal || secondary_online_started || !h2_acquire(1))
+        return 0;
+    unsigned int boot_cpu_id;
+    if (!host_cpu_affinity(&online_boot_affinity))
+    {
+        h2_release(1);
+        return 0;
+    }
+    if (online_boot_affinity.count < 2 ||
+        !host_cpu_at(&online_boot_affinity, 0, &boot_cpu_id) ||
+        boot_cpu_id == worker.host_cpu || !host_cpu_pin(boot_cpu_id))
+    {
+        host_cpu_affinity_release(&online_boot_affinity);
+        h2_release(1);
+        return 0;
+    }
+    if (!host_cpu_running_on(boot_cpu_id))
+        _Exit(EXIT_FAILURE);
+    fprintf(stderr, "[SMP] online placement Linux CPUs %u and %u\n", boot_cpu_id, worker.host_cpu);
+    secondary_online_started = 1;
+    secondary_entry = entry;
+    secondary_arg = arg;
+    atomic_store_explicit(&secondary_request, SECONDARY_RUN, memory_order_release);
+    notify_secondary();
+    h2_release(1);
+    return 1;
+}
+
+/* Block the wake while testing shutdown so a wake cannot slip before sleep. */
+static int h2_wait_online(void)
+{
+    sigset_t wake, saved;
+    sigemptyset(&wake);
+    sigaddset(&wake, ipi_signal);
+    if (worker.mask(SIG_BLOCK, &wake, &saved) != 0)
+        _Exit(EXIT_FAILURE);
+    if (!atomic_load_explicit(&secondary_stop, memory_order_acquire))
+        sigsuspend(&saved);
+    if (worker.mask(SIG_SETMASK, &saved, NULL) != 0)
+        _Exit(EXIT_FAILURE);
+    return !atomic_load_explicit(&secondary_stop, memory_order_acquire);
 }
 
 /* The boot thread submits one bounded entry and retains the worker until it returns. */
@@ -616,6 +669,13 @@ static void h1_shutdown(void)
         return;
 
     int stopped = !join_needed || stop_worker();
+    if (secondary_online_started)
+    {
+        if (syscall(SYS_sched_setaffinity, 0, online_boot_affinity.map_size,
+                    online_boot_affinity.words) != 0)
+            stopped = 0;
+        host_cpu_affinity_release(&online_boot_affinity);
+    }
     if (boot_gs_active)
     {
         sigset_t all;
@@ -736,7 +796,8 @@ static int h2_start_with_return(void (*drain)(void), void (*on_return)(void *))
     if (!mode || !mode[0])
         return 0;
     int runtime = strcmp(mode, "runtime-signal") == 0;
-    int directed = runtime || strcmp(mode, "signal") == 0;
+    int online = strcmp(mode, "online-signal") == 0;
+    int directed = online || runtime || strcmp(mode, "signal") == 0;
     if ((!directed && strcmp(mode, "queue") != 0) || !atomic_is_lock_free(&senders))
         return -1;
     struct HostCpuAffinity affinity;
@@ -786,7 +847,7 @@ static int h2_start_with_return(void (*drain)(void), void (*on_return)(void *))
     }
 
     atomic_store_explicit(&senders, 0, memory_order_release);
-    return runtime ? 3 : directed ? 2 : 1;
+    return online ? 4 : runtime ? 3 : directed ? 2 : 1;
 }
 
 static int h2_start(void (*drain)(void))
@@ -834,5 +895,7 @@ const struct HostedIPI Host_H2_IPI =
     .arm_quantum = h2_arm_quantum,
     .disarm_quantum = h2_disarm_quantum,
     .run_secondary_with_boot_work = h2_run_secondary_with_boot_work,
+    .start_online = h2_start_online,
+    .wait_online = h2_wait_online,
 };
 #endif
