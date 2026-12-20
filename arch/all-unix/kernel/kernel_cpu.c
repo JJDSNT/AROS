@@ -58,6 +58,28 @@ BOOL cpu_SetupLocalAccounting(void)
 }
 #endif
 
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+void core_HostedDeviceSignals(struct PlatformData *pd, sigset_t *mask, BOOL block)
+{
+    if (core_HostedOnlineCPUNumber() == 0)
+        return;
+
+    /* The hosted timer and UnixIO signals are process-directed. */
+    if (block)
+    {
+        SIGADDSET(mask, SIGALRM);
+        SIGADDSET(mask, SIGVTALRM);
+        SIGADDSET(mask, SIGIO);
+    }
+    else
+    {
+        SIGDELSET(mask, SIGALRM);
+        SIGDELSET(mask, SIGVTALRM);
+        SIGDELSET(mask, SIGIO);
+    }
+}
+#endif
+
 /*
  * Task exception handler.
  * Exceptions work in a way similar to MinGW32 port. We can't manipulate stack inside
@@ -157,6 +179,9 @@ void cpu_Dispatch(regs_t *regs)
 
     /* This macro relies on 'pd' being present */
     SIGEMPTYSET(&sigs);
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+    core_HostedDeviceSignals(pd, &sigs, TRUE);
+#endif
 
     while (!(task = core_Dispatch()))
     {
@@ -164,7 +189,11 @@ void cpu_Dispatch(regs_t *regs)
         KernelBase->kb_PlatformData->iface->sigsuspend(&sigs);
         AROS_HOST_BARRIER
 
-        if (SysBase->SysFlags & SFF_SoftInt)
+        if (
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+            core_HostedOnlineCPUNumber() == 0 &&
+#endif
+            (SysBase->SysFlags & SFF_SoftInt))
             core_Cause(INTB_SOFTINT, 1L << INTB_SOFTINT);
     }
 
@@ -215,4 +244,7 @@ void cpu_DispatchContext(struct Task *task, regs_t *regs, struct PlatformData *p
     {
         SC_DISABLE(regs);
     }
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+    core_HostedDeviceSignals(pd, &regs->uc_sigmask, TRUE);
+#endif
 }

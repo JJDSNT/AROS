@@ -800,6 +800,21 @@ static void hosted_bootstrap_entry(struct HostedExecCheck *check)
         if (KrnGetCPUNumber() != 1 || KrnGetCPUCount() != 2 ||
             krnIPICallCPU(&hook, 0, FALSE, 2, args) != 1 || !seen)
             return;
+
+        /* Verify the actual thread mask after allowing guest interrupts. */
+        struct PlatformData *pd = KernelBase->kb_PlatformData;
+        sigset_t active, required;
+        SIGEMPTYSET(&active);
+        SIGEMPTYSET(&required);
+        KrnSti();
+        if (pd->iface->KRN_SIGMASK(SIG_SETMASK, NULL, &active) != 0)
+            return;
+        required = active;
+        SIGADDSET(&required, SIGALRM);
+        SIGADDSET(&required, SIGVTALRM);
+        SIGADDSET(&required, SIGIO);
+        if (memcmp(&active, &required, sizeof(active)) != 0)
+            return;
     }
 #endif
 
@@ -1002,6 +1017,7 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     {
         nbug("[SMP] CPU 0 observed the CPU 1 bootstrap on TaskRunning and verified its removal\n");
         nbug("[SMP] kernel CPU queries tracked secondary admission and withdrawal\n");
+        nbug("[SMP] enabling guest interrupts kept host device signals blocked on CPU 1\n");
     }
 #endif
     krn_DisposeBootstrapTask(task, KernelBase, SysBase);
