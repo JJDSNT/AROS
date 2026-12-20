@@ -614,14 +614,39 @@ static BOOL hosted_test_signal_return;
 
 static void hosted_ipi_signal_return(void *frame)
 {
+    struct KernelBase *KernelBase = getKernelBase();
+    ULONG cpu = krnIPIPortThisCPU();
+    regs_t *regs = frame;
+
+#if defined(__AROSEXEC_SMP__)
+    /* Startup diagnostics have transport admission but no scheduler ownership. */
+    if (__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&hosted_boot_polling, __ATOMIC_ACQUIRE) &&
+        cpu < KrnGetCPUCount() && GET_THIS_TASK && FLAG_SCHEDSWITCH_ISSET)
+    {
+        SUPERVISOR_ENTER;
+        core_RescheduleInterrupt(regs);
+        SUPERVISOR_LEAVE;
+        return;
+    }
+#endif
+
     struct Task *task = __atomic_load_n(&hosted_return_task, __ATOMIC_ACQUIRE);
-    if (!task || krnIPIPortThisCPU() != 1 || !FLAG_SCHEDSWITCH_ISSET)
+    if (!task || cpu != 1 || !FLAG_SCHEDSWITCH_ISSET)
         return;
 
-    regs_t *regs = frame;
     IPTR sp = SP(regs);
-    BOOL valid = GET_THIS_TASK == task && PC(regs) &&
+    IPTR pc = PC(regs);
+    BOOL valid = GET_THIS_TASK == task && TDNESTCOUNT_GET >= 0 && pc &&
         sp >= (IPTR)task->tc_SPLower && sp < (IPTR)task->tc_SPUpper;
+    if (valid)
+    {
+        SUPERVISOR_ENTER;
+        core_RescheduleInterrupt(regs);
+        SUPERVISOR_LEAVE;
+        valid = FLAG_SCHEDSWITCH_ISSET && GET_THIS_TASK == task &&
+            PC(regs) == pc && SP(regs) == sp;
+    }
     FLAG_SCHEDSWITCH_CLEAR;
     __atomic_store_n(&hosted_return_result, valid ? 1 : 2, __ATOMIC_RELAXED);
 }
@@ -645,6 +670,8 @@ AROS_UFH3(IPTR, hosted_request_secondary_switch,
 static BOOL hosted_check_signal_return(struct Task *task)
 {
     struct Hook hook = { .h_Entry = (HOOKFUNC)hosted_request_secondary_switch };
+    BYTE saved_nesting = TDNESTCOUNT_GET;
+    TDNESTCOUNT_SET(0);
     __atomic_store_n(&hosted_return_result, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&hosted_return_task, task, __ATOMIC_RELEASE);
 
@@ -656,10 +683,12 @@ static BOOL hosted_check_signal_return(struct Task *task)
         observed = __atomic_load_n(&hosted_return_result, __ATOMIC_RELAXED);
     }
     __atomic_store_n(&hosted_return_task, NULL, __ATOMIC_RELEASE);
+    TDNESTCOUNT_SET(saved_nesting);
 
     if (observed != 1)
         return FALSE;
     nbug("[H3] reschedule signal captured the secondary Exec task context\n");
+    nbug("[H3] IPI return deferred a forbidden switch and preserved the frame\n");
     return TRUE;
 }
 

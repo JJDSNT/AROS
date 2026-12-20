@@ -36,6 +36,14 @@ void core_ExitInterrupt(regs_t *regs)
     if (SysBase->SysFlags & SFF_SoftInt)
         core_Cause(INTB_SOFTINT, 1L << INTB_SOFTINT);
 
+#ifdef AROS_LINUX_HOSTED_IPI
+    core_RescheduleInterrupt(regs);
+}
+
+/* A reschedule IPI must leave the global soft-interrupt queue alone. */
+void core_RescheduleInterrupt(regs_t *regs)
+{
+#endif
     /* If task switching is disabled, do nothing */
     if (TDNESTCOUNT_GET < 0)
     {

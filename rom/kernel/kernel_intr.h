@@ -22,6 +22,9 @@
 /* Main scheduler entry points */
 void core_HaltCPU(void) __attribute__((noreturn));
 void core_ExitInterrupt(regs_t *regs);
+#ifdef AROS_LINUX_HOSTED_IPI
+void core_RescheduleInterrupt(regs_t *regs);
+#endif
 void core_SysCall(int sc, regs_t *regs);
 
 /* CPU-specific wrappers. Need to be implemented in CPU-specific parts */
