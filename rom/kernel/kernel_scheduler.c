@@ -198,13 +198,13 @@ struct Task *core_Dispatch(void)
 #include <kernel_globals.h>
 
 #if defined(__AROSEXEC_SMP__)
-void core_HostedBootstrapRunning(struct Task *task, BOOL enter)
+void core_HostedBootstrapRunning(struct Task *task, ULONG cpu, BOOL enter)
 {
     struct IntExecBase *exec = PrivExecBase(SysBase);
     KrnSpinLock(&exec->TaskRunningSpinLock, NULL, SPINLOCK_MODE_WRITE);
     if (enter)
     {
-        GetIntETask(task)->iet_CpuNumber = KrnGetCPUNumber();
+        GetIntETask(task)->iet_CpuNumber = cpu;
         SET_THIS_TASK_LOCKED(task);
         __atomic_store_n(&task->tc_State, TS_RUN, __ATOMIC_RELEASE);
     }

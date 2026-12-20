@@ -728,7 +728,7 @@ asm(
 );
 
 #if defined(__AROSEXEC_SMP__)
-void core_HostedBootstrapRunning(struct Task *task, BOOL enter);
+void core_HostedBootstrapRunning(struct Task *task, ULONG cpu, BOOL enter);
 BOOL core_HostedCheckBootstrapRunning(struct Task *task, BOOL expected);
 
 AROS_UFH3(IPTR, hosted_check_running,
@@ -844,7 +844,7 @@ static void hosted_run_bootstrap(void *arg)
 #if defined(__AROSEXEC_SMP__)
     ULONG flags = krnIPIPortIntrDisable();
     SUPERVISOR_ENTER;
-    core_HostedBootstrapRunning(task, TRUE);
+    core_HostedBootstrapRunning(task, cpu, TRUE);
     SUPERVISOR_LEAVE;
     krnIPIPortIntrRestore(flags);
 #else
@@ -856,7 +856,7 @@ static void hosted_run_bootstrap(void *arg)
 #if defined(__AROSEXEC_SMP__)
     flags = krnIPIPortIntrDisable();
     SUPERVISOR_ENTER;
-    core_HostedBootstrapRunning(task, FALSE);
+    core_HostedBootstrapRunning(task, cpu, FALSE);
     SUPERVISOR_LEAVE;
     krnIPIPortIntrRestore(flags);
 #else
