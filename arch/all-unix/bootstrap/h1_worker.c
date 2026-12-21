@@ -69,8 +69,17 @@ static void (*ipi_drain)(void);
 static void (*ipi_return)(void *);
 static void (*secondary_entry)(void *);
 static void *secondary_arg;
-enum SecondaryRequest { SECONDARY_IDLE, SECONDARY_RUN, SECONDARY_FINISH };
+/*
+ * SECONDARY_RUN is a request the worker has not taken yet; it moves it to
+ * SECONDARY_TAKEN before acting on it, so the boot thread can withdraw a
+ * request that was never taken (h2_stop_online()) without racing it.
+ */
+enum SecondaryRequest { SECONDARY_IDLE, SECONDARY_RUN, SECONDARY_TAKEN, SECONDARY_FINISH };
 static atomic_uint secondary_request;
+/* Set by the worker once it no longer waits for requests. */
+static atomic_uint worker_leaving;
+/* The worker was left held in the host after a withdrawn online start. */
+static int worker_abandoned;
 static atomic_uint secondary_stop;
 static int secondary_online_started;
 static struct HostCpuAffinity online_boot_affinity;
@@ -460,7 +469,9 @@ static int h1_worker(void *arg)
             count = read_event(state->stop[0], events, sizeof(events));
             if (count > 0 && ipi_drain)
             {
-                if (atomic_load_explicit(&secondary_request, memory_order_acquire) == SECONDARY_RUN)
+                unsigned int request = SECONDARY_RUN;
+                if (atomic_compare_exchange_strong_explicit(&secondary_request, &request, SECONDARY_TAKEN,
+                                                            memory_order_acq_rel, memory_order_acquire))
                 {
                     sigset_t saved;
                     if (state->mask(SIG_SETMASK, NULL, &saved) != 0)
@@ -486,6 +497,7 @@ static int h1_worker(void *arg)
         if (clean && atomic_load_explicit(&secondary_request, memory_order_acquire) == SECONDARY_FINISH)
             secondary_entry(secondary_arg);
     }
+    atomic_store_explicit(&worker_leaving, 1, memory_order_release);
     if (gs_active && syscall(SYS_arch_prctl, ARCH_SET_GS, previous_gs) != 0)
         clean = 0;
     stack_t disabled = { .ss_flags = SS_DISABLE };
@@ -500,6 +512,11 @@ static int h1_worker(void *arg)
 static int stop_worker(void)
 {
     int result = 1;
+    if (worker_abandoned && !atomic_load_explicit(&worker_leaving, memory_order_acquire))
+    {
+        fputs("[SMP] secondary vCPU thread still held in the host; not joined\n", stderr);
+        return 1;
+    }
     if (ipi_drain)
         h2_close();
     if (secondary_online_started)
@@ -511,6 +528,22 @@ static int stop_worker(void)
     {
         close(worker.stop[1]);
         worker.stop[1] = -1;
+    }
+    /*
+     * A worker held up in the host (for instance a secondary that never
+     * answered its online request) cannot be joined: do not wait for it
+     * forever. The process cannot continue without its vCPU thread's
+     * cleanup, so it ends here, with a failure status.
+     */
+    for (unsigned int wait = 0; !atomic_load_explicit(&worker_leaving, memory_order_acquire); wait++)
+    {
+        if (wait == 10000)
+        {
+            fputs("[SMP] vCPU worker did not stop; exiting without joining it\n", stderr);
+            _exit(EXIT_FAILURE);
+        }
+        struct timespec pause = { 0, 1000000 };
+        nanosleep(&pause, NULL);
     }
     if (worker.join(worker.thread, &result) != thrd_success)
         return 0;
@@ -565,6 +598,45 @@ static int h2_wait_online(void)
 }
 
 /*
+ * After a withdrawn online start the boot continues on one CPU: release
+ * the vCPU thread, its alternate stack and its request pipe now rather
+ * than at exit. A thread that is still held in the host (it never took
+ * the request) cannot be joined; it is marked abandoned. It can no longer
+ * enter the scheduler, since the request it would act on is gone, and it
+ * leaves on its own when it sees its pipe closed.
+ */
+static void release_withdrawn_worker(int withdrawn)
+{
+    if (ipi_drain)
+        h2_close();
+    if (worker.stop[1] >= 0)
+    {
+        close(worker.stop[1]);
+        worker.stop[1] = -1;
+    }
+    for (unsigned int wait = 0; wait < 2000; wait++)
+    {
+        if (atomic_load_explicit(&worker_leaving, memory_order_acquire))
+        {
+            int result = 1;
+            if (worker.join(worker.thread, &result) == thrd_success)
+            {
+                close(worker.stop[0]);
+                worker.started = 0;
+                fprintf(stderr, "[SMP] secondary %s; vCPU thread joined, its stack released\n",
+                        withdrawn ? "request withdrawn before it was taken" : "returned");
+                return;
+            }
+            break;
+        }
+        struct timespec pause = { 0, 1000000 };
+        nanosleep(&pause, NULL);
+    }
+    worker_abandoned = 1;
+    fputs("[SMP] secondary request withdrawn; vCPU thread held in the host, abandoned\n", stderr);
+}
+
+/*
  * Withdraw a secondary that did not report itself online in time. Its
  * idle loop returns as soon as it sees the stop request, and the worker
  * marks the request idle once the entry has returned; only then is the
@@ -576,7 +648,12 @@ static int h2_stop_online(void)
     if (!secondary_online_started)
         return 1;
     atomic_store_explicit(&secondary_stop, 1, memory_order_release);
-    h2_wake(1);
+    /* A request the worker never took is simply withdrawn. */
+    unsigned int request = SECONDARY_RUN;
+    int withdrawn = atomic_compare_exchange_strong_explicit(&secondary_request, &request, SECONDARY_IDLE,
+                                                            memory_order_acq_rel, memory_order_acquire);
+    if (!withdrawn)
+        h2_wake(1);
     for (unsigned int wait = 0; wait < 2000; wait++)
     {
         if (atomic_load_explicit(&secondary_request, memory_order_acquire) == SECONDARY_IDLE)
@@ -585,6 +662,7 @@ static int h2_stop_online(void)
                                    online_boot_affinity.words) == 0;
             host_cpu_affinity_release(&online_boot_affinity);
             secondary_online_started = 0;
+            release_withdrawn_worker(withdrawn);
             return restored;
         }
         struct timespec pause = { 0, 1000000 };
