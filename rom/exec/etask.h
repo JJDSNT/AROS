@@ -91,10 +91,6 @@ struct IntETask
 #ifdef DEBUG_ETASK
     STRPTR              iet_Me;
 #endif
-#if defined(AROS_LINUX_HOSTED_IPI) && !defined(__AROSEXEC_SMP__)
-    /* Keep existing uniprocessor offsets while preparing hosted SMP. */
-    void                *iet_CpuAffinity;
-#endif
 };
 
 #define GetIntETask(task)   ((struct IntETask *)GetETask(task))

@@ -334,8 +334,13 @@ Exec_CleanupETask(struct Task *task, struct ExecBase *SysBase)
         FreeMem(saved, sizeof(*saved));
     }
 
-#if defined(__AROSEXEC_SMP__) || defined(AROS_LINUX_HOSTED_IPI)
-    /* The ETask owns its mask independently of scheduler activation. */
+#if defined(__AROSEXEC_SMP__)
+    /*
+     * EXECF_CPUAffinity says whether the scheduler honours the masks, not
+     * who owns them: TASKTAG_AFFINITY and SetTaskAffinity() give a task a
+     * mask while the flag is still clear, and it stays clear when SMP
+     * bring-up fails. The field is NULL unless one of them stored into it.
+     */
     if (IntETask(et)->iet_CpuAffinity &&
         ((IPTR)IntETask(et)->iet_CpuAffinity != TASKAFFINITY_ANY))
         KrnFreeCPUMask(IntETask(et)->iet_CpuAffinity);
