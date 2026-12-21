@@ -189,9 +189,15 @@ void cpu_Dispatch(regs_t *regs)
 
     while (!(task = core_Dispatch()))
     {
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+        core_HostedArmIdleTick();
+#endif
         /* Sleep almost forever ;) */
         KernelBase->kb_PlatformData->iface->sigsuspend(&sigs);
         AROS_HOST_BARRIER
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+        core_HostedCancelDispatchQuantum();
+#endif
 
         if (
 #if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)

@@ -101,6 +101,7 @@ struct PlatformData
 ULONG core_HostedOnlineCPUNumber(void);
 void core_HostedCancelDispatchQuantum(void);
 void core_HostedArmDispatchQuantum(void);
+void core_HostedArmIdleTick(void);
 void core_HostedDeviceSignals(struct PlatformData *pd, sigset_t *mask, BOOL block);
 #endif
 

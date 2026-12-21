@@ -852,6 +852,14 @@ static void hosted_quantum_expired(void)
     FLAG_SCHEDSWITCH_SET;
 }
 
+/*
+ * The idle tick only has to make the idle loop look at the ready list
+ * again: returning from the signal ends its sigsuspend().
+ */
+static void hosted_idle_tick(void)
+{
+}
+
 static BOOL hosted_can_time_dispatch(void)
 {
     return core_HostedOnlineCPUNumber() != 0 &&
@@ -882,6 +890,26 @@ void core_HostedArmDispatchQuantum(void)
         AROS_HOST_BARRIER
         if (!armed)
             krnPanic(KernelBase, "Could not arm the hosted scheduler quantum");
+    }
+}
+
+/*
+ * A secondary has no periodic interrupt of its own. While it is idle it
+ * wakes once a slice, as a native CPU's local timer would wake it, and
+ * looks for work: a task made ready for it whose wake-up went to another
+ * CPU, as one can while its affinity mask is being rewritten, is then
+ * picked up within a slice instead of when the next IPI happens to come.
+ */
+void core_HostedArmIdleTick(void)
+{
+    if (hosted_can_time_dispatch())
+    {
+        struct KernelBase *KernelBase = getKernelBase();
+        ULONG hz = SysBase->VBlankFrequency ? SysBase->VBlankFrequency : 50;
+        UQUAD slice = 1000000000ULL * SCHEDQUANTUM_GET / hz;
+
+        hosted_ipi->arm_quantum(slice > 0xffffffffU ? 0xffffffffU : (ULONG)slice, hosted_idle_tick);
+        AROS_HOST_BARRIER
     }
 }
 

@@ -244,8 +244,17 @@ static int h2_arm_quantum(unsigned int ns, void (*expire)(void))
         .it_value = { .tv_sec = ns / 1000000000U, .tv_nsec = ns % 1000000000U },
     };
 
-    /* Raw Linux timer IDs avoid a bootstrap dependency on librt. */
-    if (syscall(SYS_timer_create, CLOCK_THREAD_CPUTIME_ID, &event, &cpu->quantum_timer) != 0)
+    /*
+     * The slice is wall-clock time, as the primary's periodic SIGALRM and a
+     * native CPU's local timer measure it. A thread CPU clock does not
+     * advance while the vCPU's thread sleeps in a blocking host call, so
+     * the task making the call kept the CPU from every other task of its
+     * priority for as long as the call lasted, and an idle vCPU could
+     * never time out at all.
+     *
+     * Raw Linux timer IDs avoid a bootstrap dependency on librt.
+     */
+    if (syscall(SYS_timer_create, CLOCK_MONOTONIC, &event, &cpu->quantum_timer) != 0)
         return 0;
     atomic_store_explicit(&cpu->quantum_expire, expire, memory_order_release);
     if (syscall(SYS_timer_settime, cpu->quantum_timer, 0, &quantum, NULL) == 0)
