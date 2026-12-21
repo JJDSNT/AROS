@@ -69,10 +69,8 @@
     struct IntETask *iet;
     APTR cur, fresh = NULL;
     BOOL any = ((IPTR)affinity == TASKAFFINITY_ANY);
-    BOOL kickSource = FALSE;
-#if defined(AROS_LINUX_HOSTED_IPI)
-    cpuid_t sourceCPU = 0;
-#endif
+    BOOL kickSource = FALSE, kickReady = FALSE;
+    IPTR sourceCPU = 0;
     int i, count;
 
     if (!task)
@@ -130,13 +128,25 @@
     else
         iet->iet_CpuAffinity = cur = (APTR)TASKAFFINITY_ANY;
 
-    if ((IPTR)cur != TASKAFFINITY_ANY && task->tc_State == TS_RUN &&
-        !KrnCPUInMask(iet->iet_CpuNumber, cur))
+    /*
+     * The mask was rewritten in place above and lock-free readers may have
+     * seen it partly written. Publish it before reading the task's state:
+     * a CPU that switches the task out after this read also sees the whole
+     * new mask when it looks for work, and one that did so before it is
+     * covered by the request below.
+     */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     {
-        kickSource = TRUE;
-#if defined(AROS_LINUX_HOSTED_IPI)
-        sourceCPU = iet->iet_CpuNumber;
-#endif
+        ULONG state = __atomic_load_n(&task->tc_State, __ATOMIC_ACQUIRE);
+
+        if ((IPTR)cur != TASKAFFINITY_ANY && state == TS_RUN &&
+            !KrnCPUInMask(iet->iet_CpuNumber, cur))
+        {
+            kickSource = TRUE;
+            sourceCPU = iet->iet_CpuNumber;
+        }
+        /* A ready task may have no CPU looking for it under the new mask. */
+        kickReady = (state == TS_READY);
     }
 
     EXEC_SPINLOCK_UNLOCK(&iet->iet_TaskLock);
@@ -146,10 +156,16 @@
     if (fresh)
         KrnFreeCPUMask(fresh);
 
-#if defined(AROS_LINUX_HOSTED_IPI)
-    /* A ready task may have no CPU to run it until this new mask is
-     * announced. Kick eligible CPUs for every accepted affinity change. */
-    KrnScheduleCPU(cur);
+    /*
+     * Ask only the CPUs that have something to decide: those the new mask
+     * allows, when the task is waiting for one of them (ready) or must
+     * leave its CPU (running outside the mask), and that source CPU, which
+     * has to switch it out. A waiting task needs nothing: Signal() wakes it
+     * under its new mask. KrnScheduleCPU() is an interrupt-style request,
+     * so a Forbid() or Disable() of the caller is honoured on its own CPU.
+     */
+    if (kickReady || kickSource)
+        KrnScheduleCPU(cur);
     if (kickSource)
     {
         void *sourceMask = KrnAllocCPUMask();
@@ -160,10 +176,6 @@
             KrnFreeCPUMask(sourceMask);
         }
     }
-#else
-    if (kickSource)
-        KrnScheduleCPU(cur);
-#endif
 
     return TRUE;
 #else
