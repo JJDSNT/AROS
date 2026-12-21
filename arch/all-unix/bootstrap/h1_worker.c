@@ -555,6 +555,35 @@ static int h2_wait_online(void)
     return !atomic_load_explicit(&secondary_stop, memory_order_acquire);
 }
 
+/*
+ * Withdraw a secondary that did not report itself online in time. Its
+ * idle loop returns as soon as it sees the stop request, and the worker
+ * marks the request idle once the entry has returned; only then is the
+ * bootstrap task the kernel's again. The boot thread's affinity is
+ * restored. Returns 0 if the secondary did not return within the bound.
+ */
+static int h2_stop_online(void)
+{
+    if (!secondary_online_started)
+        return 1;
+    atomic_store_explicit(&secondary_stop, 1, memory_order_release);
+    h2_wake(1);
+    for (unsigned int wait = 0; wait < 2000; wait++)
+    {
+        if (atomic_load_explicit(&secondary_request, memory_order_acquire) == SECONDARY_IDLE)
+        {
+            int restored = syscall(SYS_sched_setaffinity, 0, online_boot_affinity.map_size,
+                                   online_boot_affinity.words) == 0;
+            host_cpu_affinity_release(&online_boot_affinity);
+            secondary_online_started = 0;
+            return restored;
+        }
+        struct timespec pause = { 0, 1000000 };
+        nanosleep(&pause, NULL);
+    }
+    return 0;
+}
+
 /* The boot thread submits one bounded entry and retains the worker until it returns. */
 static int h2_run_secondary_common(void (*entry)(void *), void (*boot_work)(void *), void *arg)
 {
@@ -897,5 +926,6 @@ const struct HostedIPI Host_H2_IPI =
     .run_secondary_with_boot_work = h2_run_secondary_with_boot_work,
     .start_online = h2_start_online,
     .wait_online = h2_wait_online,
+    .stop_online = h2_stop_online,
 };
 #endif

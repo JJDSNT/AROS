@@ -1513,7 +1513,15 @@ static void hosted_secondary_online(void *arg)
     nbug("[SMP] secondary left the scheduler before shutdown\n");
 }
 
-static BOOL hosted_start_online_secondary(struct KernelBase *KernelBase)
+enum HostedOnlineStart { ONLINE_STARTED, ONLINE_UNAVAILABLE, ONLINE_LOST };
+
+/*
+ * Bring CPU 1 into the scheduler. ONLINE_UNAVAILABLE means nothing of the
+ * attempt is left: the boot continues with one CPU, as the roadmap asks.
+ * ONLINE_LOST means the secondary took the task and could not be confirmed
+ * to have given it back, so the boot cannot continue safely.
+ */
+static enum HostedOnlineStart hosted_start_online_secondary(struct KernelBase *KernelBase)
 {
     struct Task *task = hosted_create_task_with_stack(KernelBase, 1);
     const struct TagItem tags[] = {{ TAG_DONE, 0 }};
@@ -1530,15 +1538,21 @@ static BOOL hosted_start_online_secondary(struct KernelBase *KernelBase)
             for (ULONG spin = 0; spin < 50000000; spin++)
             {
                 if (KrnGetCPUCount() == 2)
-                    return TRUE;
+                    return ONLINE_STARTED;
                 asm volatile("pause" ::: "memory");
             }
-            return FALSE; /* The published host entry still owns the task. */
+            /* Ask the secondary to leave; it gives the task back on return. */
+            if (HostIFace->Version < HOSTINTERFACE_ONLINE_STOP_VERSION ||
+                !hosted_ipi->stop_online || !hosted_ipi->stop_online())
+                return ONLINE_LOST;
+            AROS_HOST_BARRIER
+            if (KrnGetCPUCount() != 1)
+                return ONLINE_LOST;
         }
     }
     if (task)
         krn_DisposeBootstrapTask(task, KernelBase, SysBase);
-    return FALSE;
+    return ONLINE_UNAVAILABLE;
 }
 
 extern BOOL Exec_HostedPrepareAffinity(struct ExecBase *SysBase);
@@ -1783,12 +1797,27 @@ int core_Start(void *libc)
         __atomic_store_n(&hosted_runtime_ipi, 1, __ATOMIC_RELEASE);
     if (online)
     {
-        if (HostIFace->Version < HOSTINTERFACE_ONLINE_VERSION ||
-            !hosted_ipi->start_online || !hosted_ipi->wait_online ||
-            !hosted_start_online_secondary(KernelBase))
+        enum HostedOnlineStart start = ONLINE_UNAVAILABLE;
+
+        if (HostIFace->Version >= HOSTINTERFACE_ONLINE_VERSION &&
+            hosted_ipi->start_online && hosted_ipi->wait_online)
+            start = hosted_start_online_secondary(KernelBase);
+        if (start == ONLINE_LOST)
+        {
+            nbug("[SMP] secondary CPU kept its bootstrap task; cannot continue\n");
             return FALSE;
-        nbug("[SMP] Exec scheduler active on two online CPUs\n");
+        }
+        if (start == ONLINE_UNAVAILABLE)
+        {
+            /* Continue as the one-CPU SMP build: no CPU 1 to schedule or signal. */
+            __atomic_store_n(&hosted_runtime_ipi, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&hosted_affinity_capacity, 1, __ATOMIC_RELEASE);
+            online = FALSE;
+            nbug("[SMP] secondary CPU unavailable; continuing with one online CPU\n");
+        }
     }
+    if (online)
+        nbug("[SMP] Exec scheduler active on two online CPUs\n");
     else
         nbug("[SMP] Exec scheduler affinity active on one online CPU\n");
 #endif
