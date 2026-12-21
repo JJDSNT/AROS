@@ -44,7 +44,7 @@ ifneq ($(AROS_TARGET_VARIANT),)
 -include $(SRCDIR)/arch/$(CPU)-$(ARCH)/$(AROS_TARGET_VARIANT)/kernel/make.opts
 endif
 
-FUNCS := cause cli issuper kernel_debug maygetchar sti setprotection \
+FUNCS := cause cli issuper kernel_debug maygetchar sti setprotection schedulecpu \
 	 obtaininput releaseinput getpagesize allockernelbase \
 	 allocpages freepages
 FILES := kernel_startup kernel kernel_cpu kernel_intr cpu_$(CPU)

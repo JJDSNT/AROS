@@ -26,6 +26,7 @@
 #include "kernel_intern.h"
 #include "kernel_interrupts.h"
 #include "kernel_scheduler.h"
+#include <kernel_syscall.h>
 #include "kernel_unix.h"
 #include <kernel_ipicall.h>
 
@@ -364,6 +365,22 @@ BOOL core_HostedScheduleCPUs(void *mask, struct KernelBase *KernelBase)
                 krnIPIPost(cpu, KRN_IPIF_RESCHED);
     }
     return local;
+}
+
+/*
+ * A reschedule request for the calling CPU, with the semantics of the
+ * native self-IPI: mark the switch pending and switch now only where the
+ * running task allows it. Inside Forbid() or Disable() the pending flag is
+ * acted on by Permit() or Enable(); in supervisor mode by the interrupt
+ * exit. SC_SCHEDULE itself does not check the nest counts, so it must
+ * only be issued where Exec would call KrnSchedule() (see Reschedule()).
+ */
+void core_HostedRescheduleSelf(struct KernelBase *KernelBase)
+{
+    FLAG_SCHEDSWITCH_SET;
+    if (!SUPERVISOR_COUNT(KernelBase) && GET_THIS_TASK &&
+        TDNESTCOUNT_GET < 0 && IDNESTCOUNT_GET < 0)
+        krnSysCall(SC_SCHEDULE);
 }
 
 static void hosted_ipi_drain(void)
