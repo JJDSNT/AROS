@@ -136,9 +136,38 @@ static int poll_fd(int fd, int req_mode, struct unixio_base *ud)
     return mode;
 }
 
+/*
+ * The SIGIO handler walks intList on the CPU that takes host device
+ * signals, and calls each handler there. AddInterrupt and RemInterrupt may
+ * run on another CPU, where Disable() does not keep the walk out: on SMP
+ * the list has a spinlock, taken under Disable() by them and by the walk,
+ * which holds it while it calls the handlers. Once RemInterrupt() has
+ * returned, the node's handler is not running and will not run, as on one
+ * CPU, so its owner may free it. A handler must not add or remove
+ * interrupts itself.
+ */
+#if defined(__AROSEXEC_SMP__)
+static void uio_LockInts(struct unixio_base *ud)
+{
+    APTR KernelBase = ud->KernelBase;
+    KrnSpinLock(&ud->intLock, NULL, SPINLOCK_MODE_WRITE);
+}
+
+static void uio_UnlockInts(struct unixio_base *ud)
+{
+    APTR KernelBase = ud->KernelBase;
+    KrnSpinUnLock(&ud->intLock);
+}
+#else
+#define uio_LockInts(ud)   ((void)(ud))
+#define uio_UnlockInts(ud) ((void)(ud))
+#endif
+
 static void SigIO_IntServer(struct unixio_base *ud, void *unused)
 {
     struct uioInterrupt *intnode;
+
+    uio_LockInts(ud);
 
     /* Walk through the list of installed handlers and de-multiplex our SIGIO */
     for (intnode = (struct uioInterrupt *)ud->intList.mlh_Head; intnode->Node.mln_Succ;
@@ -153,6 +182,7 @@ static void SigIO_IntServer(struct unixio_base *ud, void *unused)
             intnode->handler(intnode->fd, mode, intnode->handlerData);
         }
     }
+    uio_UnlockInts(ud);
 }
 
 static void WaitIntHandler(int fd, int mode, void *data)
@@ -832,7 +862,9 @@ int UXIO__Hidd_UnixIO__AddInterrupt(OOP_Class *cl, OOP_Object *o, struct pHidd_U
     int err;
 
     Disable();
+    uio_LockInts(data);
     AddTail((struct List *)&data->intList, (struct Node *)msg->Int);
+    uio_UnlockInts(data);
     Enable();
 
     /* Now own the filedescriptor and enable SIGIO on it */
@@ -915,10 +947,14 @@ int UXIO__Hidd_UnixIO__AddInterrupt(OOP_Class *cl, OOP_Object *o, struct pHidd_U
 *****************************************************************************************/
 void UXIO__Hidd_UnixIO__RemInterrupt(OOP_Class *cl, OOP_Object *o, struct pHidd_UnixIO_RemInterrupt *msg)
 {
+    struct unixio_base *data = UD(cl);
+
     Disable();
+    uio_LockInts(data);
 
     Remove((struct Node *)msg->Int);
 
+    uio_UnlockInts(data);
     Enable();
     /*
      * We do not disable O_ASYNC because theoretically we can have more
@@ -1192,6 +1228,9 @@ static int UXIO_Init(LIBBASETYPEPTR LIBBASE)
 #endif
 
     NewList((struct List *)&LIBBASE->intList);
+#if defined(__AROSEXEC_SMP__)
+    KrnSpinInit(&LIBBASE->intLock);
+#endif
     InitSemaphore(&LIBBASE->lock);
 
     LIBBASE->uio_Public.uio_ErrnoPtr = LIBBASE->SysIFace->__error();
