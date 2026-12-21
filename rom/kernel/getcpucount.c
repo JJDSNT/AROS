@@ -47,12 +47,7 @@
     AROS_LIBFUNC_INIT
 
     /* The implementation of this function is architecture-specific */
-#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
-    extern ULONG core_HostedOnlineCPUCount(void);
-    return core_HostedOnlineCPUCount();
-#else
     return 1;
-#endif
 
     AROS_LIBFUNC_EXIT
 }

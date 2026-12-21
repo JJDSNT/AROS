@@ -8,10 +8,6 @@
 #include <aros/libcall.h>
 
 #include <kernel_base.h>
-#ifdef AROS_LINUX_HOSTED_IPI
-#include <kernel_cpumask.h>
-#include <proto/exec.h>
-#endif
 
 /*****************************************************************************
 
@@ -56,12 +52,7 @@
 {
     AROS_LIBFUNC_INIT
 
-#ifdef AROS_LINUX_HOSTED_IPI
-    ULONG cpus = core_HostedAffinityCapacity();
-    if (cpus)
-        return AllocMem((IPTR)krnCPUMaskWords(cpus) * sizeof(ULONG),
-                        MEMF_PUBLIC | MEMF_CLEAR);
-#endif
+    /* The actual implementation is entirely architecture-specific */
     return NULL;
 
     AROS_LIBFUNC_EXIT

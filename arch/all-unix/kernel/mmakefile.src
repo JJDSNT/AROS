@@ -45,6 +45,7 @@ ifneq ($(AROS_TARGET_VARIANT),)
 endif
 
 FUNCS := cause cli issuper kernel_debug maygetchar sti setprotection schedulecpu \
+	 alloccpumask clearcpumask cpuinmask freecpumask getcpumask getcpucount getcpunumber \
 	 obtaininput releaseinput getpagesize allockernelbase \
 	 allocpages freepages
 FILES := kernel_startup kernel kernel_cpu kernel_intr cpu_$(CPU)
