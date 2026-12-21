@@ -80,6 +80,12 @@ static atomic_uint secondary_request;
 static atomic_uint worker_leaving;
 /* The worker was left held in the host after a withdrawn online start. */
 static int worker_abandoned;
+/*
+ * Set once a withdrawn start has been given up: the boot goes on with one
+ * CPU and the worker is no longer a CPU of the kernel. It must not run
+ * kernel code again, not even to drain IPIs on its way out.
+ */
+static atomic_uint worker_released;
 static atomic_uint secondary_stop;
 static int secondary_online_started;
 static struct HostCpuAffinity online_boot_affinity;
@@ -209,6 +215,8 @@ static void h2_signal(int signo, siginfo_t *info, void *context)
         return;
 
     struct H1CPU *cpu = local_cpu();
+    if (cpu->number != 0 && atomic_load_explicit(&worker_released, memory_order_acquire))
+        return;
     uintptr_t start = (uintptr_t)cpu->alternate.ss_sp;
     uintptr_t address = (uintptr_t)&marker;
     if (address < start || address - start >= cpu->alternate.ss_size)
@@ -492,7 +500,8 @@ static int h1_worker(void *arg)
         {
             if (state->mask(SIG_BLOCK, &wake_mask, NULL) != 0)
                 _exit(EXIT_FAILURE);
-            drain_on_cpu();
+            if (!atomic_load_explicit(&worker_released, memory_order_acquire))
+                drain_on_cpu();
         }
         if (clean && atomic_load_explicit(&secondary_request, memory_order_acquire) == SECONDARY_FINISH)
             secondary_entry(secondary_arg);
@@ -600,13 +609,15 @@ static int h2_wait_online(void)
 /*
  * After a withdrawn online start the boot continues on one CPU: release
  * the vCPU thread, its alternate stack and its request pipe now rather
- * than at exit. A thread that is still held in the host (it never took
+ * than at exit. From here the worker runs no kernel code: no IPI drain on
+ * its way out, and its IPI signal handler returns at once. A thread that is still held in the host (it never took
  * the request) cannot be joined; it is marked abandoned. It can no longer
  * enter the scheduler, since the request it would act on is gone, and it
  * leaves on its own when it sees its pipe closed.
  */
 static void release_withdrawn_worker(int withdrawn)
 {
+    atomic_store_explicit(&worker_released, 1, memory_order_release);
     if (ipi_drain)
         h2_close();
     if (worker.stop[1] >= 0)
@@ -816,8 +827,10 @@ static void h1_shutdown(void)
         fputs("[H1] secondary shutdown failed\n", stderr);
         _Exit(EXIT_FAILURE);
     }
-    if (join_needed)
+    if (join_needed && !worker.started)
         fputs("[H1] cpu=1 joined; alternate stack released\n", stderr);
+    else if (join_needed)
+        fputs("[H1] cpu=1 not joined; the process exits with its thread held in the host\n", stderr);
 }
 
 static int start_worker(void)
