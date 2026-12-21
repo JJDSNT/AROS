@@ -19,6 +19,8 @@
 #define HOSTINTERFACE_OVERLAP_VERSION 19
 #define HOSTINTERFACE_ONLINE_VERSION 20
 #define HOSTINTERFACE_ONLINE_STOP_VERSION 21
+/* GS and the offsets in hosted_exec_state.h, for the boot CPU too */
+#define HOSTINTERFACE_CPU_SLOT_VERSION 22
 
 struct HostedExecState;
 

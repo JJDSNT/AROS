@@ -85,18 +85,65 @@ extern struct HostedExecState hosted_boot_exec;
 #define HOSTED_EXEC_BOOT(field) SysBase->field
 #endif
 
-/* In the UP build CPU 0 uses the legacy fields. Secondaries have private slots while
- * migration is disabled. A migratable path must use single GS accesses. */
+#if defined(__AROSEXEC_SMP__)
+/*
+ * With the CPUs' slots in use (hosted_exec_slots, which changes only while
+ * one CPU runs), each access is one GS-relative instruction: the task may be
+ * moved to another CPU right before or after it, not in the middle.
+ * There is no lvalue for a field on purpose, as its address could be used
+ * on another CPU. Before, and in a one-CPU fallback, the boot fields serve.
+ */
+#define HOSTED_EXEC_SLOTS __atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE)
+#define HOSTED_EXEC_SLOT(field) \
+    HOSTED_CPU_SLOT(typeof(((struct HostedExecState *)0)->field), \
+        HOSTED_CPU_EXEC + __builtin_offsetof(struct HostedExecState, field))
+#define HOSTED_EXEC_GET(field) \
+    (HOSTED_EXEC_SLOTS ? HOSTED_EXEC_SLOT(field) : HOSTED_EXEC_BOOT(field))
+#define HOSTED_EXEC_SET(field, val) do { \
+    typeof(((struct HostedExecState *)0)->field) hostedVal = (val); \
+    if (HOSTED_EXEC_SLOTS) \
+        HOSTED_EXEC_SLOT(field) = hostedVal; \
+    else \
+        HOSTED_EXEC_BOOT(field) = hostedVal; \
+} while (0)
+#define HOSTED_EXEC_COUNT(field, insn) do { \
+    if (HOSTED_EXEC_SLOTS) \
+        asm volatile(insn " %0" : "+m"(HOSTED_EXEC_SLOT(field)) : : "cc", "memory"); \
+    else \
+        asm volatile(insn " %0" : "+m"(HOSTED_EXEC_BOOT(field)) : : "cc", "memory"); \
+} while (0)
+#define HOSTED_EXEC_FLAGS(insn, bits) do { \
+    unsigned short hostedBits = (unsigned short)(bits); \
+    if (HOSTED_EXEC_SLOTS) \
+        asm volatile(insn " %1, %0" : "+m"(HOSTED_EXEC_SLOT(SysFlags)) : "ri"(hostedBits) : "cc", "memory"); \
+    else \
+        asm volatile(insn " %1, %0" : "+m"(HOSTED_EXEC_BOOT(SysFlags)) : "ri"(hostedBits) : "cc", "memory"); \
+} while (0)
+#else
+/* In the UP build CPU 0 uses the legacy fields. Secondaries have private slots,
+ * and no task is moved between CPUs. */
 #define HOSTED_EXEC_FIELD(field) (*({ \
     struct HostedExecState *state = __atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE) ? \
         core_SecondaryExecState() : NULL; \
     state ? &state->field : &HOSTED_EXEC_BOOT(field); \
 }))
+#endif
 #else
 #define HOSTED_EXEC_FIELD(field) (SysBase->field)
 #endif
 
-#ifdef AROS_NO_ATOMIC_OPERATIONS
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+#define IDNESTCOUNT_INC                 HOSTED_EXEC_COUNT(IDNestCnt, "incb")
+#define IDNESTCOUNT_DEC                 HOSTED_EXEC_COUNT(IDNestCnt, "decb")
+#define TDNESTCOUNT_INC                 HOSTED_EXEC_COUNT(TDNestCnt, "incb")
+#define TDNESTCOUNT_DEC                 HOSTED_EXEC_COUNT(TDNestCnt, "decb")
+#define FLAG_SCHEDQUANTUM_CLEAR         HOSTED_EXEC_FLAGS("andw", ~SFF_QuantumOver)
+#define FLAG_SCHEDQUANTUM_SET           HOSTED_EXEC_FLAGS("orw", SFF_QuantumOver)
+#define FLAG_SCHEDSWITCH_CLEAR          HOSTED_EXEC_FLAGS("andw", ~SFF_AttnSwitch)
+#define FLAG_SCHEDSWITCH_SET            HOSTED_EXEC_FLAGS("orw", SFF_AttnSwitch)
+#define FLAG_SCHEDDISPATCH_CLEAR        AROS_ATOMIC_AND(SysBase->AttnResched, ~ARF_AttnDispatch)
+#define FLAG_SCHEDDISPATCH_SET          AROS_ATOMIC_OR(SysBase->AttnResched, ARF_AttnDispatch)
+#elif defined(AROS_NO_ATOMIC_OPERATIONS)
 #define IDNESTCOUNT_INC                 HOSTED_EXEC_FIELD(IDNestCnt)++
 #define IDNESTCOUNT_DEC                 HOSTED_EXEC_FIELD(IDNestCnt)--
 #define TDNESTCOUNT_INC                 HOSTED_EXEC_FIELD(TDNestCnt)++
@@ -119,6 +166,21 @@ extern struct HostedExecState hosted_boot_exec;
 #define FLAG_SCHEDDISPATCH_CLEAR        AROS_ATOMIC_AND(SysBase->AttnResched, ~ARF_AttnDispatch)
 #define FLAG_SCHEDDISPATCH_SET          AROS_ATOMIC_OR(SysBase->AttnResched, ARF_AttnDispatch)
 #endif
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+#define SCHEDQUANTUM_SET(val)           HOSTED_EXEC_SET(Quantum, (val))
+#define SCHEDQUANTUM_GET                (HOSTED_EXEC_GET(Quantum))
+#define SCHEDELAPSED_SET(val)           HOSTED_EXEC_SET(Elapsed, (val))
+#define SCHEDELAPSED_GET                (HOSTED_EXEC_GET(Elapsed))
+#define IDNESTCOUNT_GET                 (HOSTED_EXEC_GET(IDNestCnt))
+#define IDNESTCOUNT_SET(val)            HOSTED_EXEC_SET(IDNestCnt, (val))
+#define TDNESTCOUNT_GET                 (HOSTED_EXEC_GET(TDNestCnt))
+#define TDNESTCOUNT_SET(val)            HOSTED_EXEC_SET(TDNestCnt, (val))
+#define FLAG_SCHEDQUANTUM_ISSET         (HOSTED_EXEC_GET(SysFlags) & SFF_QuantumOver)
+#define FLAG_SCHEDSWITCH_ISSET          (HOSTED_EXEC_GET(SysFlags) & SFF_AttnSwitch)
+#define FLAG_SCHEDDISPATCH_ISSET        (SysBase->AttnResched & ARF_AttnDispatch)
+
+#define GET_THIS_TASK                   (HOSTED_EXEC_GET(ThisTask))
+#else
 #define SCHEDQUANTUM_SET(val)           (HOSTED_EXEC_FIELD(Quantum)=(val))
 #define SCHEDQUANTUM_GET                (HOSTED_EXEC_FIELD(Quantum))
 #define SCHEDELAPSED_SET(val)           (HOSTED_EXEC_FIELD(Elapsed)=(val))
@@ -132,6 +194,7 @@ extern struct HostedExecState hosted_boot_exec;
 #define FLAG_SCHEDDISPATCH_ISSET        (SysBase->AttnResched & ARF_AttnDispatch)
 
 #define GET_THIS_TASK                   (HOSTED_EXEC_FIELD(ThisTask))
+#endif
 #if defined(__AROSEXEC_SMP__)
 #include <aros/types/spinlock_s.h>
 
@@ -153,16 +216,16 @@ extern void Kernel_53_KrnSpinUnLock(spinlock_t *, void *);
 /* Private SysFlags bits for the shared scheduler. */
 #define HOSTED_SCHED_PARK (1U << 12)
 #define HOSTED_SCHED_EVICT (1U << 11)
-#define FLAG_SCHEDPARK_SET AROS_ATOMIC_OR(HOSTED_EXEC_FIELD(SysFlags), HOSTED_SCHED_PARK)
-#define FLAG_SCHEDPARK_CLEAR AROS_ATOMIC_AND(HOSTED_EXEC_FIELD(SysFlags), ~HOSTED_SCHED_PARK)
-#define FLAG_SCHEDPARK_ISSET (HOSTED_EXEC_FIELD(SysFlags) & HOSTED_SCHED_PARK)
-#define FLAG_SCHEDEVICT_SET AROS_ATOMIC_OR(HOSTED_EXEC_FIELD(SysFlags), HOSTED_SCHED_EVICT)
-#define FLAG_SCHEDEVICT_CLEAR AROS_ATOMIC_AND(HOSTED_EXEC_FIELD(SysFlags), ~HOSTED_SCHED_EVICT)
-#define FLAG_SCHEDEVICT_ISSET (HOSTED_EXEC_FIELD(SysFlags) & HOSTED_SCHED_EVICT)
+#define FLAG_SCHEDPARK_SET HOSTED_EXEC_FLAGS("orw", HOSTED_SCHED_PARK)
+#define FLAG_SCHEDPARK_CLEAR HOSTED_EXEC_FLAGS("andw", ~HOSTED_SCHED_PARK)
+#define FLAG_SCHEDPARK_ISSET (HOSTED_EXEC_GET(SysFlags) & HOSTED_SCHED_PARK)
+#define FLAG_SCHEDEVICT_SET HOSTED_EXEC_FLAGS("orw", HOSTED_SCHED_EVICT)
+#define FLAG_SCHEDEVICT_CLEAR HOSTED_EXEC_FLAGS("andw", ~HOSTED_SCHED_EVICT)
+#define FLAG_SCHEDEVICT_ISSET (HOSTED_EXEC_GET(SysFlags) & HOSTED_SCHED_EVICT)
 
 #define SET_THIS_TASK_LOCKED(task) do { \
     struct Task *nextTask = (task); \
-    HOSTED_EXEC_FIELD(ThisTask) = nextTask; \
+    HOSTED_EXEC_SET(ThisTask, nextTask); \
     if (nextTask) \
         AddHead(&PrivExecBase(SysBase)->TaskRunning, &nextTask->tc_Node); \
 } while (0)

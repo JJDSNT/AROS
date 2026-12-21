@@ -12,6 +12,7 @@
 #include <signal.h>
 #include <sched.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +42,12 @@ struct H1CPU
     volatile sig_atomic_t quantum_cookie;
     _Atomic(void (*)(void)) quantum_expire;
 };
+
+/* The SMP kernel reaches these through GS */
+_Static_assert(offsetof(struct H1CPU, supervisor_depth) == HOSTED_CPU_SUPERVISOR,
+               "supervisor_depth is not where the kernel looks for it");
+_Static_assert(offsetof(struct H1CPU, exec) == HOSTED_CPU_EXEC,
+               "exec is not where the kernel looks for it");
 
 struct H1Ready
 {
@@ -384,22 +391,42 @@ static void h2_wake(unsigned int cpu)
         notify_secondary();
 }
 
+/*
+ * The caller may be an AROS task, which a signal can move to the other
+ * thread. The thread's mask stack is only looked at while every signal is
+ * blocked; apart, so that its address is not taken any earlier.
+ */
+static __attribute__((noinline)) unsigned int push_mask(const sigset_t *mask)
+{
+    if (mask_depth == H2_MASK_DEPTH)
+        _Exit(EXIT_FAILURE);
+    masks[mask_depth] = *mask;
+    return mask_depth++;
+}
+
+static __attribute__((noinline)) void pop_mask(unsigned int flags, sigset_t *mask)
+{
+    if (flags + 1 != mask_depth)
+        _Exit(EXIT_FAILURE);
+    *mask = masks[flags];
+    mask_depth = flags;
+}
+
 static unsigned int h2_disable(void)
 {
-    sigset_t all;
+    sigset_t all, previous;
     sigfillset(&all);
-    if (mask_depth == H2_MASK_DEPTH ||
-        worker.mask(SIG_BLOCK, &all, &masks[mask_depth]) != 0)
+    if (worker.mask(SIG_BLOCK, &all, &previous) != 0)
         _Exit(EXIT_FAILURE);
-    return mask_depth++;
+    return push_mask(&previous);
 }
 
 static void h2_restore(unsigned int flags)
 {
-    if (flags + 1 != mask_depth ||
-        worker.mask(SIG_SETMASK, &masks[flags], NULL) != 0)
+    sigset_t previous;
+    pop_mask(flags, &previous);
+    if (worker.mask(SIG_SETMASK, &previous, NULL) != 0)
         _Exit(EXIT_FAILURE);
-    mask_depth = flags;
 }
 
 static void h2_close(void)

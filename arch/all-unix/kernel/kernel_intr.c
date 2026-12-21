@@ -140,7 +140,7 @@ void core_SysCall(int sig, regs_t *regs)
 
     case TS_TOMBSTONED:
         /* A self-removing task has already unlinked itself. */
-        HOSTED_EXEC_FIELD(ThisTask) = NULL;
+        HOSTED_EXEC_SET(ThisTask, NULL);
         __atomic_store_n(&task->tc_State, TS_INVALID, __ATOMIC_RELEASE);
         /* Fall through */
 #endif

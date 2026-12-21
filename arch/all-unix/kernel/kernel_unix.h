@@ -23,13 +23,33 @@ extern unsigned int hosted_check_stack;
 void core_CheckSignalStack(const void *address);
 BOOL cpu_SetupLocalAccounting(void);
 unsigned int *core_LocalSupervisor(void);
+#if defined(__AROSEXEC_SMP__)
+/* One GS-relative access each, for the reason in hosted_exec_state.h: tasks
+ * ask too (KrnIsSuper()), and must not read another CPU's count. */
+#include "hosted_exec_state.h"
+#define SUPERVISOR_LOCAL HOSTED_CPU_SLOT(unsigned int, HOSTED_CPU_SUPERVISOR)
+#define SUPERVISOR_COUNT(base) (__atomic_load_n(&hosted_cpu_local, __ATOMIC_ACQUIRE) ? \
+    SUPERVISOR_LOCAL : UKB(base)->SupervisorCount)
+#define SUPERVISOR_CHANGE(base, insn) do { \
+    if (__atomic_load_n(&hosted_cpu_local, __ATOMIC_ACQUIRE)) \
+        asm volatile(insn " %0" : "+m"(SUPERVISOR_LOCAL) : : "cc", "memory"); \
+    else \
+        asm volatile(insn " %0" : "+m"(UKB(base)->SupervisorCount) : : "cc", "memory"); \
+} while (0)
+#else
 #define SUPERVISOR_COUNT(base) (*(__atomic_load_n(&hosted_cpu_local, __ATOMIC_ACQUIRE) ? \
     core_LocalSupervisor() : &UKB(base)->SupervisorCount))
+#endif
 #else
 #define SUPERVISOR_COUNT(base) (UKB(base)->SupervisorCount)
 #endif
 
-#ifdef AROS_NO_ATOMIC_OPERATIONS
+#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+
+#define SUPERVISOR_ENTER SUPERVISOR_CHANGE(KernelBase, "incl")
+#define SUPERVISOR_LEAVE SUPERVISOR_CHANGE(KernelBase, "decl")
+
+#elif defined(AROS_NO_ATOMIC_OPERATIONS)
 
 #define SUPERVISOR_ENTER SUPERVISOR_COUNT(KernelBase)++
 #define SUPERVISOR_LEAVE SUPERVISOR_COUNT(KernelBase)--

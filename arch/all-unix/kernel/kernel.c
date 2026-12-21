@@ -275,10 +275,42 @@ unsigned int *core_LocalSupervisor(void)
     return hosted_ipi->supervisor();
 }
 
+#if defined(__AROSEXEC_SMP__)
+/*
+ * The boot CPU's Exec state moves to its slot when the slots come into use,
+ * and back when they go. Interrupts are off, and no other CPU is online.
+ * SFF_SoftInt is not a CPU's own and stays in SysBase->SysFlags.
+ */
+static void hosted_enter_exec_slot(void)
+{
+    HOSTED_EXEC_SLOT(ThisTask) = hosted_boot_exec.ThisTask;
+    HOSTED_EXEC_SLOT(Quantum) = hosted_boot_exec.Quantum;
+    HOSTED_EXEC_SLOT(Elapsed) = hosted_boot_exec.Elapsed;
+    HOSTED_EXEC_SLOT(IDNestCnt) = hosted_boot_exec.IDNestCnt;
+    HOSTED_EXEC_SLOT(TDNestCnt) = hosted_boot_exec.TDNestCnt;
+    HOSTED_EXEC_SLOT(SysFlags) = SysBase->SysFlags & ~SFF_SoftInt;
+}
+
+static void hosted_leave_exec_slot(void)
+{
+    hosted_boot_exec.ThisTask = HOSTED_EXEC_SLOT(ThisTask);
+    hosted_boot_exec.Quantum = HOSTED_EXEC_SLOT(Quantum);
+    hosted_boot_exec.Elapsed = HOSTED_EXEC_SLOT(Elapsed);
+    hosted_boot_exec.IDNestCnt = HOSTED_EXEC_SLOT(IDNestCnt);
+    hosted_boot_exec.TDNestCnt = HOSTED_EXEC_SLOT(TDNestCnt);
+    SysBase->SysFlags = (SysBase->SysFlags & SFF_SoftInt) | HOSTED_EXEC_SLOT(SysFlags);
+}
+#endif
+
 static void hosted_stop_local_cpu(void)
 {
     struct KernelBase *KernelBase = getKernelBase();
     UKB(KernelBase)->SupervisorCount = *core_LocalSupervisor();
+#if defined(__AROSEXEC_SMP__)
+    /* The bootstrap has every signal blocked here */
+    if (__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
+        hosted_leave_exec_slot();
+#endif
     __atomic_store_n(&hosted_exec_slots, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&hosted_cpu_local, 0, __ATOMIC_RELEASE);
 }
@@ -1269,6 +1301,12 @@ static struct Task *hosted_create_task_with_stack(struct KernelBase *KernelBase,
     return task;
 }
 
+#if defined(__AROSEXEC_SMP__)
+#define HOSTED_OWN_FLAGS HOSTED_EXEC_GET(SysFlags)
+#else
+#define HOSTED_OWN_FLAGS SysBase->SysFlags
+#endif
+
 static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL live,
                                    ULONG capacity)
 {
@@ -1340,7 +1378,7 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
 
     const struct HostedExecState boot = {
         .ThisTask = GET_THIS_TASK, .Quantum = SCHEDQUANTUM_GET,
-        .Elapsed = SCHEDELAPSED_GET, .SysFlags = SysBase->SysFlags,
+        .Elapsed = SCHEDELAPSED_GET, .SysFlags = HOSTED_OWN_FLAGS,
         .IDNestCnt = IDNESTCOUNT_GET,
         .TDNestCnt = TDNESTCOUNT_GET
     };
@@ -1383,7 +1421,7 @@ static BOOL hosted_exec_slots_test(int (*run)(void (*)(void *), void *), BOOL li
     BOOL verified = rejected && selectors_ok && boot_excluded && ran && check.observed && boot.ThisTask == GET_THIS_TASK &&
         boot.IDNestCnt == IDNESTCOUNT_GET && boot.TDNestCnt == TDNESTCOUNT_GET &&
         boot.Quantum == SCHEDQUANTUM_GET && boot.Elapsed == SCHEDELAPSED_GET &&
-        boot.SysFlags == SysBase->SysFlags;
+        boot.SysFlags == HOSTED_OWN_FLAGS;
 #if defined(__AROSEXEC_SMP__)
     if (!core_HostedCheckBootstrapRunning(task, FALSE))
         return FALSE;
@@ -1781,9 +1819,21 @@ int core_Start(void *libc)
                 AROS_HOST_BARRIER
                 *core_LocalSupervisor() = UKB(KernelBase)->SupervisorCount;
                 __atomic_store_n(&hosted_cpu_local, 1, __ATOMIC_RELEASE);
+#if defined(__AROSEXEC_SMP__)
+                if (HostIFace->Version < HOSTINTERFACE_CPU_SLOT_VERSION)
+                {
+                    nbug("[SMP] bootstrap does not provide the CPU slots\n");
+                    return FALSE;
+                }
+                ULONG flags = krnIPIPortIntrDisable();
+                hosted_enter_exec_slot();
+                __atomic_store_n(&hosted_exec_slots, 1, __ATOMIC_RELEASE);
+                krnIPIPortIntrRestore(flags);
+#else
                 if (HostIFace->Version >= HOSTINTERFACE_EXEC_STATE_VERSION &&
                     hosted_ipi->exec_state)
                     __atomic_store_n(&hosted_exec_slots, 1, __ATOMIC_RELEASE);
+#endif
             }
             BOOL ipi_ok = h2 > 0 && hosted_ipi_test(retain_endpoint, online);
             if (!online)
