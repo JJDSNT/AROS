@@ -19,11 +19,8 @@ struct UnixKernelBase
 
 #ifdef AROS_LINUX_HOSTED_IPI
 extern unsigned int hosted_cpu_local;
-extern unsigned int hosted_check_stack;
-void core_CheckSignalStack(const void *address);
 BOOL cpu_SetupLocalAccounting(void);
 unsigned int *core_LocalSupervisor(void);
-#if defined(__AROSEXEC_SMP__)
 /* One GS-relative access each, for the reason in hosted_exec_state.h: tasks
  * ask too (KrnIsSuper()), and must not read another CPU's count. */
 #include "hosted_exec_state.h"
@@ -36,10 +33,6 @@ unsigned int *core_LocalSupervisor(void);
     else \
         asm volatile(insn " %0" : "+m"(UKB(base)->SupervisorCount) : : "cc", "memory"); \
 } while (0)
-#else
-#define SUPERVISOR_COUNT(base) (*(__atomic_load_n(&hosted_cpu_local, __ATOMIC_ACQUIRE) ? \
-    core_LocalSupervisor() : &UKB(base)->SupervisorCount))
-#endif
 #else
 #define SUPERVISOR_COUNT(base) (UKB(base)->SupervisorCount)
 #endif

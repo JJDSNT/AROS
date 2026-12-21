@@ -33,16 +33,13 @@ static clockid_t task_clock = CLOCK_PROCESS_CPUTIME_ID;
 static int *context_errno(struct PlatformData *pd)
 {
 #ifdef AROS_LINUX_HOSTED_IPI
-    if (__atomic_load_n(&hosted_cpu_local, __ATOMIC_ACQUIRE) &&
-        HostIFace->Version >= HOSTINTERFACE_CONTEXT_VERSION)
+    if (__atomic_load_n(&hosted_cpu_local, __ATOMIC_ACQUIRE))
         return HostIFace->h2->context_errno();
 #endif
     return pd->errnoPtr;
 }
 
 #ifdef AROS_LINUX_HOSTED_IPI
-static unsigned int report_thread_clock;
-
 BOOL cpu_SetupLocalAccounting(void)
 {
     uint64_t seconds, ns;
@@ -53,7 +50,6 @@ BOOL cpu_SetupLocalAccounting(void)
     if (task && (task->tc_Flags & TF_ETASK))
         setIETPriv1(task, (seconds << 32) | ns);
     task_clock = CLOCK_THREAD_CPUTIME_ID;
-    report_thread_clock = 1;
     return TRUE;
 }
 #endif
@@ -142,14 +138,6 @@ void cpu_Switch(regs_t *regs)
     int saved_errno = *context_errno(KernelBase->kb_PlatformData);
     int accounted = HostIFace->host_GetTime(task_clock, &seconds, &ns) == 0;
 
-#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
-    if (core_HostedOnlineCPUNumber() == 0 && __atomic_load_n(&hosted_check_stack, __ATOMIC_RELAXED))
-    {
-        char marker;
-        core_CheckSignalStack(&marker);
-    }
-#endif
-
     SAVEREGS(ctx, regs);
     ctx->errno_backup = saved_errno;
     task->tc_SPReg = (APTR)SP(regs);
@@ -212,10 +200,6 @@ void cpu_Dispatch(regs_t *regs)
     if (HostIFace->host_GetTime(task_clock, &seconds, &ns) == 0)
     {
         setIETPriv1(task, (seconds << 32) | ns);
-#ifdef AROS_LINUX_HOSTED_IPI
-        if (__atomic_exchange_n(&report_thread_clock, 0, __ATOMIC_RELAXED))
-            nbug("[H3] Exec dispatch uses the host thread CPU clock\n");
-#endif
     }
     else
         setIETPriv1(task, INVALID_CPU_STAMP);

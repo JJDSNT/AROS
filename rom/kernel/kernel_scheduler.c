@@ -11,25 +11,21 @@
 #include <kernel_base.h>
 #include <kernel_debug.h>
 #include <kernel_scheduler.h>
-#if defined(AROS_LINUX_HOSTED_IPI) && defined(__AROSEXEC_SMP__)
+
+#if defined(AROS_LINUX_HOSTED_IPI)
 #define __AROS_KERNEL__
 #include <aros/atomic.h>
 #include "exec_intern.h"
 #include "etask.h"
+#undef D
 #else
 #define AROS_NO_ATOMIC_OPERATIONS
 #endif
 #include "exec_platform.h"
 
-#undef D
 #define D(x)
 
-#ifdef AROS_LINUX_HOSTED_IPI
-#define core_Schedule hosted_up_schedule
-#define core_Switch hosted_up_switch
-#define core_Dispatch hosted_up_dispatch
-#endif
-
+#ifndef AROS_LINUX_HOSTED_IPI
 /*
  * Schedule the currently running task away. Put it into the TaskReady list
  * in some smart way. This function is subject of change and it will be probably replaced
@@ -185,43 +181,14 @@ struct Task *core_Dispatch(void)
     /* Leave interrupt and jump to the new task */
     return task;
 }
-
-
-#ifdef AROS_LINUX_HOSTED_IPI
-#undef core_Schedule
-#undef core_Switch
-#undef core_Dispatch
+#else /* AROS_LINUX_HOSTED_IPI */
 
 #define __KERNEL_NOLIBBASE__
 #include <proto/kernel.h>
 #include <aros/cpu.h>
 #include <kernel_globals.h>
 
-#if defined(__AROSEXEC_SMP__)
-BOOL core_HostedQueueDispatchProbe(struct Task *task, BOOL enter)
-{
-    struct IntExecBase *exec = PrivExecBase(SysBase);
-    BOOL changed = FALSE;
-    KrnSpinLock(&exec->TaskReadySpinLock, NULL, SPINLOCK_MODE_WRITE);
-    if (enter)
-    {
-        /* The boot CPU polls IPIs while the probe owns the ready queue. */
-        if (IsListEmpty(&SysBase->TaskReady))
-        {
-            Enqueue(&SysBase->TaskReady, &task->tc_Node);
-            changed = TRUE;
-        }
-    }
-    else if (GetHead(&SysBase->TaskReady) == &task->tc_Node &&
-             GetSucc(&task->tc_Node) == NULL && task->tc_State == TS_READY)
-    {
-        REMOVE(&task->tc_Node);
-        changed = TRUE;
-    }
-    KrnSpinUnLock(&exec->TaskReadySpinLock);
-    return changed;
-}
-
+/* The hosted bring-up runs a CPU's first task outside the dispatcher */
 void core_HostedBootstrapRunning(struct Task *task, ULONG cpu, BOOL enter)
 {
     struct IntExecBase *exec = PrivExecBase(SysBase);
@@ -242,22 +209,6 @@ void core_HostedBootstrapRunning(struct Task *task, ULONG cpu, BOOL enter)
     KrnSpinUnLock(&exec->TaskRunningSpinLock);
 }
 
-BOOL core_HostedCheckBootstrapRunning(struct Task *task, BOOL expected)
-{
-    struct IntExecBase *exec = PrivExecBase(SysBase);
-    BOOL matches = !expected;
-    KrnSpinLock(&exec->TaskRunningSpinLock, NULL, SPINLOCK_MODE_READ);
-    for (struct Node *node = GetHead(&exec->TaskRunning); node; node = GetSucc(node))
-        if (node == &task->tc_Node)
-        {
-            matches = expected && task->tc_State == TS_RUN && GetIntETask(task)->iet_CpuNumber == 1;
-            break;
-        }
-    KrnSpinUnLock(&exec->TaskRunningSpinLock);
-    return matches;
-}
-#endif
-
 static void hosted_stack_alert(struct Task *task, struct ExecBase *base)
 {
     (void)task;
@@ -265,8 +216,7 @@ static void hosted_stack_alert(struct Task *task, struct ExecBase *base)
     Alert(AN_StackProbe);
 }
 
-/* The shared scheduler is first exercised on CPU 0. The ordinary hosted
- * boot keeps its existing scheduler while the SMP ownership code is gated. */
+/* Hosted SMP uses the shared x86 scheduler, with the port hooks below */
 #define core_Schedule hosted_x86_schedule
 #define core_Switch hosted_x86_switch
 #define core_Dispatch hosted_x86_dispatch
@@ -279,14 +229,12 @@ static void hosted_stack_alert(struct Task *task, struct ExecBase *base)
 #define KRN_SCHED_CPU_IN_MASK KrnCPUInMask
 /* Unix returns to its signal wait when no eligible task is ready. */
 #define KRN_SCHED_NO_REUSE_OUTGOING
-#if defined(__AROSEXEC_SMP__)
 #define KRN_SCHED_RELEASE_OUTGOING
 /* A hosted idle CPU sleeps without a timer: migration must wake it. */
 BOOL core_HostedScheduleCPUs(void *mask, struct KernelBase *KernelBase);
 #define KRN_SCHED_LEAVE_EXCLUDED_CPU
 #define KRN_SCHED_NOTIFY_MIGRATION() \
     core_HostedScheduleCPUs((void *)TASKAFFINITY_ALL_BUT_SELF, KernelBase)
-#endif
 #include <kernel_x86_scheduler.inc>
 #undef core_Schedule
 #undef core_Switch
@@ -294,56 +242,19 @@ BOOL core_HostedScheduleCPUs(void *mask, struct KernelBase *KernelBase);
 
 BOOL core_Schedule(void)
 {
-#if !defined(__AROSEXEC_SMP__)
-    if (!__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
-        return hosted_up_schedule();
-#endif
     return hosted_x86_schedule();
 }
 
 void core_Switch(void)
 {
-#if !defined(__AROSEXEC_SMP__)
-    if (!__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
-    {
-        hosted_up_switch();
-        return;
-    }
-#endif
     hosted_x86_switch();
 }
 
 struct Task *core_Dispatch(void)
 {
-#if !defined(__AROSEXEC_SMP__)
-    if (!__atomic_load_n(&hosted_exec_slots, __ATOMIC_ACQUIRE))
-        return hosted_up_dispatch();
-#endif
-
-    static BOOL reported, idle_reported;
-    BOOL boot_cpu = KrnGetCPUNumber() == 0;
     struct Task *task = hosted_x86_dispatch();
-    if (task)
-    {
-        if (boot_cpu && !reported)
-        {
-            reported = TRUE;
-            nbug("[H3] shared x86 scheduler dispatched an Exec task on CPU 0\n");
-        }
-        if (task->tc_Flags & TF_LAUNCH)
-            AROS_UFC1NR(void, task->tc_Launch, AROS_UFCA(struct ExecBase *, SysBase, A6));
-    }
-    else if (boot_cpu && !idle_reported)
-    {
-        idle_reported = TRUE;
-        nbug("[H3] shared x86 scheduler returned to hosted idle\n");
-#if defined(__AROSEXEC_SMP__)
-        if (!GET_THIS_TASK)
-            nbug("[SMP] hosted idle has no current Exec task\n");
-        else
-            nbug("[SMP] hosted idle retained a current Exec task\n");
-#endif
-    }
+    if (task && (task->tc_Flags & TF_LAUNCH))
+        AROS_UFC1NR(void, task->tc_Launch, AROS_UFCA(struct ExecBase *, SysBase, A6));
     return task;
 }
 #endif

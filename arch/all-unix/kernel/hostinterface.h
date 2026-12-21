@@ -4,52 +4,37 @@
 #include <stdint.h>
 
 #define HOSTINTERFACE_VERSION 6
-#define HOSTINTERFACE_H1_VERSION 7
-#define HOSTINTERFACE_H2_VERSION 8
-#define HOSTINTERFACE_LOCAL_VERSION 9
-#define HOSTINTERFACE_STACK_VERSION 10
-#define HOSTINTERFACE_CONTEXT_VERSION 11
-#define HOSTINTERFACE_EXEC_STATE_VERSION 12
-#define HOSTINTERFACE_TOPOLOGY_VERSION 13
-#define HOSTINTERFACE_HANDOFF_VERSION 14
-#define HOSTINTERFACE_LIVE_HANDOFF_VERSION 15
-#define HOSTINTERFACE_SCHED_STACK_VERSION 16
-#define HOSTINTERFACE_IPI_RETURN_VERSION 17
-#define HOSTINTERFACE_QUANTUM_VERSION 18
-#define HOSTINTERFACE_OVERLAP_VERSION 19
-#define HOSTINTERFACE_ONLINE_VERSION 20
-#define HOSTINTERFACE_ONLINE_STOP_VERSION 21
-/* GS and the offsets in hosted_exec_state.h, for the boot CPU too */
-#define HOSTINTERFACE_CPU_SLOT_VERSION 22
+/*
+ * Linux x86_64 bootstrap with hosted SMP (h2 below). Versions 7-22 were
+ * the staged diagnostics of the experimental series and are not accepted.
+ */
+#define HOSTINTERFACE_SMP_VERSION 23
 
 struct HostedExecState;
 
-/* Private bootstrap transport for the experimental secondary. */
+/* Private bootstrap transport for hosted SMP: CPU threads, IPI, timers. */
 struct HostedIPI
 {
-    int (*start)(void (*drain)(void));
     unsigned int (*cpu)(void);
     int (*acquire)(unsigned int cpu);
     void (*release)(unsigned int cpu);
     void (*wake)(unsigned int cpu);
     unsigned int (*disable)(void);
     void (*restore)(unsigned int flags);
-    void (*close)(void);
     unsigned int *(*supervisor)(void);
     void (*on_exit)(void (*deactivate)(void));
-    int (*prepare_boot_stack)(void);
-    int (*on_boot_stack)(const void *address);
     int *(*context_errno)(void);
     struct HostedExecState *(*exec_state)(void);
     unsigned int (*eligible_cpus)(void);
-    int (*finish_secondary)(void (*entry)(void *), void *arg);
-    int (*run_secondary)(void (*entry)(void *), void *arg);
     int (*install_boot_stack)(void);
-    /* Called after the directed signal drain has restored interrupted errno. */
+    /*
+     * Returns 1 with the IPI port running, 0 when SMP is turned off, -1 on
+     * failure. on_return is called after the directed signal drain has
+     * restored the interrupted errno.
+     */
     int (*start_with_return)(void (*drain)(void), void (*on_return)(void *));
     int (*arm_quantum)(unsigned int ns, void (*expire)(void));
     int (*disarm_quantum)(void);
-    int (*run_secondary_with_boot_work)(void (*entry)(void *), void (*boot_work)(void *), void *arg);
     int (*start_online)(void (*entry)(void *), void *arg);
     int (*wait_online)(void);
     int (*stop_online)(void);
@@ -90,8 +75,7 @@ struct HostInterface
     /* button: the mouse button, or for key events the keyboard type (1 = ISO) */
     struct { int type; int x, y; int button; int keycode; } cocoa_events[COCOA_EVENT_RING_SIZE];
 
-    /* Optional Linux x86_64 parked-worker hook, available since version 7. */
-    int (*h1_start)(void);
+    /* Linux x86_64 hosted SMP, since HOSTINTERFACE_SMP_VERSION */
     const struct HostedIPI *h2;
 };
 

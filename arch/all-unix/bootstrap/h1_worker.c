@@ -66,7 +66,6 @@ struct H1Worker
     int stop[2];
     int *boot_errno;
     unsigned int host_cpu;
-    int inject_failure;
     int started;
     pid_t tid;
 };
@@ -81,7 +80,7 @@ static void *secondary_arg;
  * SECONDARY_TAKEN before acting on it, so the boot thread can withdraw a
  * request that was never taken (h2_stop_online()) without racing it.
  */
-enum SecondaryRequest { SECONDARY_IDLE, SECONDARY_RUN, SECONDARY_TAKEN, SECONDARY_FINISH };
+enum SecondaryRequest { SECONDARY_IDLE, SECONDARY_RUN, SECONDARY_TAKEN };
 static atomic_uint secondary_request;
 /* Set by the worker once it no longer waits for requests. */
 static atomic_uint worker_leaving;
@@ -105,7 +104,6 @@ static int ipi_signal;
 static pid_t ipi_process, boot_tid;
 static struct sigaction previous_ipi_action;
 static _Thread_local volatile sig_atomic_t ipi_participant;
-static atomic_uint ipi_signal_served;
 static _Thread_local unsigned int mask_depth;
 static _Thread_local sigset_t masks[H2_MASK_DEPTH];
 struct GuardedSignalStack
@@ -168,24 +166,6 @@ static int install_boot_stack(void)
     return 1;
 }
 
-static int prepare_boot_stack(void)
-{
-    const char *mode = getenv("AROS_HOSTED_H2");
-    if (!mode || (strcmp(mode, "queue") != 0 && strcmp(mode, "signal") != 0 &&
-                  strcmp(mode, "runtime-signal") != 0 && strcmp(mode, "online-signal") != 0))
-        return 0;
-
-    return install_boot_stack();
-}
-
-static int on_boot_stack(const void *address)
-{
-    uintptr_t start = (uintptr_t)boot_stack.stack.ss_sp;
-    uintptr_t marker = (uintptr_t)address;
-
-    return marker >= start && marker - start < boot_stack.stack.ss_size;
-}
-
 static int install_cpu(struct H1CPU *cpu, unsigned long *previous)
 {
     cpu->self = cpu;
@@ -239,10 +219,7 @@ static void h2_signal(int signo, siginfo_t *info, void *context)
         *cpu->host_errno = saved_errno;
     }
     else
-    {
-        atomic_fetch_or_explicit(&ipi_signal_served, 1U << cpu->number, memory_order_relaxed);
         drain_on_cpu();
-    }
     if (ipi_return && cpu->supervisor_depth == 0)
         ipi_return(context);
 }
@@ -308,7 +285,7 @@ static int install_ipi_signal(void)
     ipi_process = getpid();
     boot_tid = (pid_t)syscall(SYS_gettid);
 
-    if (signal > SIGRTMAX || !atomic_is_lock_free(&ipi_signal_served) ||
+    if (signal > SIGRTMAX ||
         sigaction(signal, NULL, &previous_ipi_action) != 0 ||
         previous_ipi_action.sa_handler != SIG_DFL)
         return 0;
@@ -475,7 +452,7 @@ static int h1_worker(void *arg)
         sigismember(&mask, SIGALRM) == 1 && sigismember(&mask, SIGVTALRM) == 1 &&
         sigismember(&mask, SIGIO) == 1 && sigismember(&mask, SIGUSR1) == 1 &&
         sigismember(&mask, SIGUSR2) == 1)
-        report.state = state->inject_failure ? 'F' : 'R';
+        report.state = 'R';
 
     sigset_t wake_mask;
     if (report.state == 'R' && ipi_signal)
@@ -530,8 +507,6 @@ static int h1_worker(void *arg)
             if (!atomic_load_explicit(&worker_released, memory_order_acquire))
                 drain_on_cpu();
         }
-        if (clean && atomic_load_explicit(&secondary_request, memory_order_acquire) == SECONDARY_FINISH)
-            secondary_entry(secondary_arg);
     }
     atomic_store_explicit(&worker_leaving, 1, memory_order_release);
     if (gs_active && syscall(SYS_arch_prctl, ARCH_SET_GS, previous_gs) != 0)
@@ -709,113 +684,6 @@ static int h2_stop_online(void)
     return 0;
 }
 
-/* The boot thread submits one bounded entry and retains the worker until it returns. */
-static int h2_run_secondary_common(void (*entry)(void *), void (*boot_work)(void *), void *arg)
-{
-    if (h2_cpu() != 0 || !entry || !h2_acquire(1))
-        return 0;
-
-    sigset_t saved;
-    if (ipi_signal)
-    {
-        sigset_t wake;
-        sigemptyset(&wake);
-        sigaddset(&wake, ipi_signal);
-        if (worker.mask(SIG_UNBLOCK, &wake, &saved) != 0)
-        {
-            h2_release(1);
-            return 0;
-        }
-    }
-
-    secondary_entry = entry;
-    secondary_arg = arg;
-    atomic_store_explicit(&secondary_request, SECONDARY_RUN, memory_order_release);
-    notify_secondary();
-    if (boot_work)
-        boot_work(arg);
-    while (atomic_load_explicit(&secondary_request, memory_order_acquire) != SECONDARY_IDLE)
-    {
-        if (!ipi_signal)
-        {
-            unsigned int flags = h2_disable();
-            drain_on_cpu();
-            h2_restore(flags);
-        }
-        sched_yield();
-    }
-
-    if (ipi_signal && worker.mask(SIG_SETMASK, &saved, NULL) != 0)
-        _Exit(EXIT_FAILURE);
-    secondary_entry = NULL;
-    secondary_arg = NULL;
-    h2_release(1);
-    return 1;
-}
-
-static int h2_run_secondary(void (*entry)(void *), void *arg)
-{
-    return h2_run_secondary_common(entry, NULL, arg);
-}
-
-static int h2_run_secondary_with_boot_work(void (*entry)(void *),
-                                          void (*boot_work)(void *), void *arg)
-{
-    struct HostCpuAffinity original;
-    unsigned int cpu;
-
-    if (!ipi_signal || !host_cpu_affinity(&original))
-        return 0;
-    if (original.count < 2 || !host_cpu_at(&original, 0, &cpu) || cpu == worker.host_cpu ||
-        !host_cpu_pin(cpu))
-    {
-        host_cpu_affinity_release(&original);
-        return 0;
-    }
-
-    int ran = host_cpu_running_on(cpu) && h2_run_secondary_common(entry, boot_work, arg) &&
-        host_cpu_running_on(cpu);
-    int restored = syscall(SYS_sched_setaffinity, 0, original.map_size, original.words) == 0;
-    struct HostCpuAffinity current;
-    if (restored && host_cpu_affinity(&current))
-    {
-        restored = current.word_count == original.word_count &&
-            memcmp(current.words, original.words, original.word_count * sizeof(*original.words)) == 0;
-        host_cpu_affinity_release(&current);
-    }
-    else
-        restored = 0;
-    host_cpu_affinity_release(&original);
-    if (!restored)
-        _Exit(EXIT_FAILURE);
-    if (ran)
-        fprintf(stderr, "[SMP] overlap placement Linux CPUs %u and %u; boot affinity restored\n",
-                cpu, worker.host_cpu);
-    return ran;
-}
-
-/* EOF hands the worker directly to the entry point after draining IPIs. */
-static int h2_finish_secondary(void (*entry)(void *), void *arg)
-{
-    if (!worker.started || !entry)
-        return 0;
-
-    h2_close();
-    secondary_entry = entry;
-    secondary_arg = arg;
-    atomic_store_explicit(&secondary_request, SECONDARY_FINISH, memory_order_release);
-    int stopped = stop_worker();
-    if (worker.started)
-        _Exit(EXIT_FAILURE); /* The caller's entry and stack may still be in use. */
-    secondary_entry = NULL;
-    secondary_arg = NULL;
-    atomic_store_explicit(&secondary_request, SECONDARY_IDLE, memory_order_relaxed);
-
-    if (stopped)
-        fputs("[H1] cpu=1 joined; alternate stack released\n", stderr);
-    return stopped;
-}
-
 static void h1_shutdown(void)
 {
     int join_needed = worker.started;
@@ -844,20 +712,18 @@ static void h1_shutdown(void)
     }
     if (ipi_signal)
     {
-        if (!restore_ipi_signal() || atomic_load_explicit(&ipi_signal_served, memory_order_relaxed) != 3)
+        if (!restore_ipi_signal())
             stopped = 0;
-        else
-            fputs("[H2] directed IPIs ran on both alternate stacks\n", stderr);
     }
     if (!stopped)
     {
-        fputs("[H1] secondary shutdown failed\n", stderr);
+        fputs("[SMP] secondary vCPU shutdown failed\n", stderr);
         _Exit(EXIT_FAILURE);
     }
     if (join_needed && !worker.started)
-        fputs("[H1] cpu=1 joined; alternate stack released\n", stderr);
+        fputs("[SMP] secondary vCPU thread joined\n", stderr);
     else if (join_needed)
-        fputs("[H1] cpu=1 not joined; the process exits with its thread held in the host\n", stderr);
+        fputs("[SMP] secondary vCPU thread not joined; the process exits with it held in the host\n", stderr);
 }
 
 static int start_worker(void)
@@ -909,8 +775,6 @@ static int start_worker(void)
     if (restored && count == sizeof(report) && report.state == 'R')
     {
         worker.tid = report.tid;
-        fprintf(stderr, "[H1] local cpu=%u supervisor=%u\n", report.cpu, report.supervisor_depth);
-        fputs("[H1] cpu=1 parked; host errno and signal mask checked\n", stderr);
         if (ipi_drain)
             fprintf(stderr, "[SMP] secondary guest CPU 1 pinned to Linux CPU %u\n", worker.host_cpu);
         return 1;
@@ -919,24 +783,7 @@ static int start_worker(void)
     int stopped = stop_worker();
     if (stopped && count == sizeof(report) && report.state == 'A')
         fputs("[SMP] secondary CPU placement failed; worker joined\n", stderr);
-    if (stopped && count == sizeof(report) && report.state == 'F')
-        fputs("[H1] injected startup failure; cpu=1 joined without publishing readiness\n", stderr);
     return 0;
-}
-
-int Host_H1_Start(void)
-{
-    const char *mode = getenv("AROS_HOSTED_H1");
-    if (!mode || !mode[0])
-        return 1;
-
-    worker.inject_failure = strcmp(mode, "fail-startup") == 0;
-    if (!worker.inject_failure && strcmp(mode, "park") != 0)
-    {
-        fputs("[H1] invalid AROS_HOSTED_H1 mode\n", stderr);
-        return 0;
-    }
-    return start_worker();
 }
 
 static unsigned int eligible_cpus;
@@ -948,13 +795,11 @@ static unsigned int h2_eligible_cpus(void)
 
 static int h2_start_with_return(void (*drain)(void), void (*on_return)(void *))
 {
-    const char *mode = getenv("AROS_HOSTED_H2");
-    if (!mode || !mode[0])
+    /* AROS_HOSTED_SMP=0 keeps the SMP kernel on one CPU, without the IPI port */
+    const char *smp = getenv("AROS_HOSTED_SMP");
+    if (smp && strcmp(smp, "0") == 0)
         return 0;
-    int runtime = strcmp(mode, "runtime-signal") == 0;
-    int online = strcmp(mode, "online-signal") == 0;
-    int directed = online || runtime || strcmp(mode, "signal") == 0;
-    if ((!directed && strcmp(mode, "queue") != 0) || !atomic_is_lock_free(&senders))
+    if (!atomic_is_lock_free(&senders))
         return -1;
     struct HostCpuAffinity affinity;
     if (!host_cpu_affinity(&affinity))
@@ -968,7 +813,7 @@ static int h2_start_with_return(void (*drain)(void), void (*on_return)(void *))
     host_cpu_affinity_release(&affinity);
     if (!mapped)
         return -1;
-    if (directed && !install_ipi_signal())
+    if (!install_ipi_signal())
         return -1;
 
     boot_cpu.host_errno = &errno;
@@ -989,7 +834,6 @@ static int h2_start_with_return(void (*drain)(void), void (*on_return)(void *))
         restore_ipi_signal();
         return -1;
     }
-    if (directed)
     {
         sigset_t wake_mask;
         boot_cpu.alternate = boot_stack.stack;
@@ -1003,12 +847,7 @@ static int h2_start_with_return(void (*drain)(void), void (*on_return)(void *))
     }
 
     atomic_store_explicit(&senders, 0, memory_order_release);
-    return online ? 4 : runtime ? 3 : directed ? 2 : 1;
-}
-
-static int h2_start(void (*drain)(void))
-{
-    return h2_start_with_return(drain, NULL);
+    return 1;
 }
 
 static void h2_on_exit(void (*deactivate)(void))
@@ -1029,28 +868,21 @@ static struct HostedExecState *h2_exec_state(void)
 
 const struct HostedIPI Host_H2_IPI =
 {
-    .start = h2_start,
     .cpu = h2_cpu,
     .acquire = h2_acquire,
     .release = h2_release,
     .wake = h2_wake,
     .disable = h2_disable,
     .restore = h2_restore,
-    .close = h2_close,
     .supervisor = h2_supervisor,
     .on_exit = h2_on_exit,
-    .prepare_boot_stack = prepare_boot_stack,
-    .install_boot_stack = install_boot_stack,
-    .on_boot_stack = on_boot_stack,
     .context_errno = h2_context_errno,
     .exec_state = h2_exec_state,
     .eligible_cpus = h2_eligible_cpus,
-    .finish_secondary = h2_finish_secondary,
-    .run_secondary = h2_run_secondary,
+    .install_boot_stack = install_boot_stack,
     .start_with_return = h2_start_with_return,
     .arm_quantum = h2_arm_quantum,
     .disarm_quantum = h2_disarm_quantum,
-    .run_secondary_with_boot_work = h2_run_secondary_with_boot_work,
     .start_online = h2_start_online,
     .wait_online = h2_wait_online,
     .stop_online = h2_stop_online,
