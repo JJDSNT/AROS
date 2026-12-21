@@ -4,6 +4,33 @@
     Shared x86 Exec scheduler. Each port supplies its CPU-local Exec
     accessors, affinity predicate, spinlocks and stack-alert callback.
 */
+#if defined(__AROSEXEC_SMP__) && defined(KRN_SCHED_LEAVE_EXCLUDED_CPU)
+/*
+ * A port that defines KRN_SCHED_LEAVE_EXCLUDED_CPU has a running task leave
+ * a CPU its affinity mask no longer allows, even with nothing else ready
+ * here. SetTaskAffinity() rewrites the mask in place under the task's lock,
+ * so the mask is only trusted when that lock can be had: a writer may be in
+ * the middle of the rewrite, and the mask may look empty. A busy lock is
+ * not waited for (the interrupted task may hold it); SetTaskAffinity()
+ * reschedules this CPU again once it has finished.
+ */
+static BOOL core_ScheduleExcluded(struct Task *task, cpuid_t cpuNo)
+{
+    struct IntETask *iet = GetIntETask(task);
+    BOOL excluded = FALSE;
+
+    if ((task->tc_State != TS_RUN) || !iet ||
+        !(PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity))
+        return FALSE;
+    if (!KrnSpinTryLock(&iet->iet_TaskLock, SPINLOCK_MODE_READ))
+        return FALSE;
+    excluded = !KRN_SCHED_CPU_IN_MASK(cpuNo, iet->iet_CpuAffinity);
+    KrnSpinUnLock(&iet->iet_TaskLock);
+
+    return excluded;
+}
+#endif
+
 /* Check if the currently running task on this cpu should be rescheduled.. */
 BOOL core_Schedule(void)
 {
@@ -49,11 +76,8 @@ BOOL core_Schedule(void)
         }
         else if (!(task->tc_Flags & TF_EXCEPT))
         {
-#if defined(__AROSEXEC_SMP__) && defined(AROS_LINUX_HOSTED_IPI)
-            if ((task->tc_State == TS_RUN) &&
-                (PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity) &&
-                GetIntETask(task) &&
-                !KRN_SCHED_CPU_IN_MASK(cpuNo, GetIntETask(task)->iet_CpuAffinity))
+#if defined(__AROSEXEC_SMP__) && defined(KRN_SCHED_LEAVE_EXCLUDED_CPU)
+            if (core_ScheduleExcluded(task, cpuNo))
                 corereschedule = TRUE;
             else
             {
@@ -98,7 +122,7 @@ BOOL core_Schedule(void)
 #if defined(__AROSEXEC_SMP__)
             KrnSpinUnLock(&PrivExecBase(SysBase)->TaskReadySpinLock);
 #endif
-#if defined(__AROSEXEC_SMP__) && defined(AROS_LINUX_HOSTED_IPI)
+#if defined(__AROSEXEC_SMP__) && defined(KRN_SCHED_LEAVE_EXCLUDED_CPU)
             }
 #endif
         }
@@ -133,8 +157,8 @@ void core_Switch(void)
     BOOL doSwitch = TRUE;
 #if defined(__AROSEXEC_SMP__)
     BOOL park;
-#if defined(AROS_LINUX_HOSTED_IPI)
-    void *migrationAffinity = NULL;
+#if defined(KRN_SCHED_NOTIFY_MIGRATION)
+    BOOL migrating = FALSE;
 #endif
 #endif
 
@@ -267,6 +291,12 @@ void core_Switch(void)
 #endif
 
         DSCHED(bug("[Kernel:%03u]" DEBUGCOLOR_SET " %s: Setting '%s' @ 0x%p as ready" DEBUGCOLOR_RESET "\n", cpuNo, __func__, task->tc_Node.ln_Name, task);)
+#if defined(__AROSEXEC_SMP__) && defined(KRN_SCHED_NOTIFY_MIGRATION)
+        /* TaskRunning's lock is held: no CPU can remove and free it yet. */
+        migrating = (PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity) &&
+            GetIntETask(task) &&
+            !KRN_SCHED_CPU_IN_MASK(cpuNo, GetIntETask(task)->iet_CpuAffinity);
+#endif
 #if defined(__AROSEXEC_SMP__)
         KrnSpinLock(&PrivExecBase(SysBase)->TaskReadySpinLock, NULL,
                 SPINLOCK_MODE_WRITE);
@@ -312,19 +342,18 @@ void core_Switch(void)
     }
 
 #if defined(__AROSEXEC_SMP__)
-#if defined(AROS_LINUX_HOSTED_IPI)
-    /* The destination may have handled SetTaskAffinity()'s first kick
-     * before this task left TaskRunning. Wake it again after publication. */
-    if ((newState == TS_READY) &&
-        (PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity) &&
-        GetIntETask(task) &&
-        !KRN_SCHED_CPU_IN_MASK(cpuNo, GetIntETask(task)->iet_CpuAffinity))
-        migrationAffinity = GetIntETask(task)->iet_CpuAffinity;
-    if (migrationAffinity)
-        KrnScheduleCPU(migrationAffinity);
     KrnSpinUnLock(&PrivExecBase(SysBase)->TaskRunningSpinLock);
-#else
-    KrnSpinUnLock(&PrivExecBase(SysBase)->TaskRunningSpinLock);
+#if defined(KRN_SCHED_NOTIFY_MIGRATION)
+    /*
+     * A destination CPU may have handled SetTaskAffinity()'s request before
+     * this task was on TaskReady, and an idle port CPU may have no timer to
+     * look again. Tell the other CPUs once it is. The task is no longer
+     * this CPU's and may already be running or freed elsewhere, so nothing
+     * of it is read here: the port's notification takes no mask and must
+     * not enter the scheduler on this CPU.
+     */
+    if (migrating)
+        KRN_SCHED_NOTIFY_MIGRATION();
 #endif
 #endif
 

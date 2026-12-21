@@ -281,6 +281,11 @@ static void hosted_stack_alert(struct Task *task, struct ExecBase *base)
 #define KRN_SCHED_NO_REUSE_OUTGOING
 #if defined(__AROSEXEC_SMP__)
 #define KRN_SCHED_RELEASE_OUTGOING
+/* A hosted idle CPU sleeps without a timer: migration must wake it. */
+BOOL core_HostedScheduleCPUs(void *mask, struct KernelBase *KernelBase);
+#define KRN_SCHED_LEAVE_EXCLUDED_CPU
+#define KRN_SCHED_NOTIFY_MIGRATION() \
+    core_HostedScheduleCPUs((void *)TASKAFFINITY_ALL_BUT_SELF, KernelBase)
 #endif
 #include <kernel_x86_scheduler.inc>
 #undef core_Schedule
