@@ -935,6 +935,14 @@ static int h2_start_with_return(void (*drain)(void), void (*on_return)(void *))
     return 1;
 }
 
+/* A thread with its IPI blocked cannot take the calls queued for it */
+static int h2_ipi_masked(void)
+{
+    sigset_t current;
+    return ipi_signal && host_mask(SIG_BLOCK, NULL, &current) == 0 &&
+        sigismember(&current, ipi_signal) == 1;
+}
+
 static void h2_on_exit(void (*deactivate)(void))
 {
     deactivate_boot_cpu = deactivate;
@@ -970,6 +978,7 @@ const struct HostedIPI Host_H2_IPI =
     .disarm_quantum = h2_disarm_quantum,
     .start_online = h2_start_online,
     .wait_online = h2_wait_online,
+    .ipi_masked = h2_ipi_masked,
     .stop_online = h2_stop_online,
 };
 #endif

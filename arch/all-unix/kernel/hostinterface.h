@@ -40,6 +40,8 @@ struct HostedIPI
     int (*disarm_quantum)(void);
     int (*start_online)(unsigned int cpu, void (*entry)(void *), void *arg);
     int (*wait_online)(void);
+    /* TRUE if the calling thread has the IPI signal blocked */
+    int (*ipi_masked)(void);
     /* Withdraws the CPU and gives up every CPU above it */
     int (*stop_online)(unsigned int cpu);
 };

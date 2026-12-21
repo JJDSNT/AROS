@@ -332,10 +332,18 @@ void krnIPIPortIntrRestore(ULONG flags)
     hosted_ipi->restore(flags);
 }
 
+/*
+ * As a native CPU with interrupts off cannot take its IPI, a thread with
+ * the IPI signal blocked (Disable(), supervisor mode) cannot take the calls
+ * queued for it: a sender that waits for a free call entry or for a
+ * synchronous call runs them itself, or two such CPUs calling each other
+ * would wait for each other for ever (kernel_ipicall.h).
+ */
 BOOL krnIPIPortCanServe(void)
 {
-    /* The IPI is only taken by its signal, never polled */
-    return FALSE;
+    int masked = hosted_ipi->ipi_masked();
+    AROS_HOST_BARRIER
+    return masked;
 }
 
 void krnIPIPortServe(void)
