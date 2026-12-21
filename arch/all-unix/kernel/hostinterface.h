@@ -6,9 +6,11 @@
 #define HOSTINTERFACE_VERSION 6
 /*
  * Linux x86_64 bootstrap with hosted SMP (h2 below). Versions 7-22 were
- * the staged diagnostics of the experimental series and are not accepted.
+ * the staged diagnostics of the experimental series; 23 ran two CPUs (gate
+ * C2). struct HostedIPI is private to a bootstrap and kernel built together:
+ * the SMP kernel accepts only its own version.
  */
-#define HOSTINTERFACE_SMP_VERSION 23
+#define HOSTINTERFACE_SMP_VERSION 24
 
 struct HostedExecState;
 
@@ -25,7 +27,8 @@ struct HostedIPI
     void (*on_exit)(void (*deactivate)(void));
     int *(*context_errno)(void);
     struct HostedExecState *(*exec_state)(void);
-    unsigned int (*eligible_cpus)(void);
+    /* Guest CPUs the bootstrap runs, 0 .. n-1, the boot CPU being 0 */
+    unsigned int (*cpu_count)(void);
     int (*install_boot_stack)(void);
     /*
      * Returns 1 with the IPI port running, 0 when SMP is turned off, -1 on
@@ -35,9 +38,10 @@ struct HostedIPI
     int (*start_with_return)(void (*drain)(void), void (*on_return)(void *));
     int (*arm_quantum)(unsigned int ns, void (*expire)(void));
     int (*disarm_quantum)(void);
-    int (*start_online)(void (*entry)(void *), void *arg);
+    int (*start_online)(unsigned int cpu, void (*entry)(void *), void *arg);
     int (*wait_online)(void);
-    int (*stop_online)(void);
+    /* Withdraws the CPU and gives up every CPU above it */
+    int (*stop_online)(unsigned int cpu);
 };
 
 struct HostInterface

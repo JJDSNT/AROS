@@ -30,6 +30,8 @@
 #define H2_MASK_DEPTH 8
 #define BOOT_SIGNAL_STACK_SIZE (256U * 1024U)
 
+struct H1Worker;
+
 struct H1CPU
 {
     struct H1CPU *self;
@@ -41,6 +43,8 @@ struct H1CPU
     int quantum_timer;
     volatile sig_atomic_t quantum_cookie;
     _Atomic(void (*)(void)) quantum_expire;
+    /* The vCPU thread behind a secondary; NULL on the boot CPU */
+    struct H1Worker *worker;
 };
 
 /* The SMP kernel reaches these through GS */
@@ -57,45 +61,59 @@ struct H1Ready
     pid_t tid;
 };
 
-struct H1Worker
-{
-    thrd_t thread;
-    int (*join)(thrd_t, int *);
-    int (*mask)(int, const sigset_t *, sigset_t *);
-    int readiness[2];
-    int stop[2];
-    int *boot_errno;
-    unsigned int host_cpu;
-    int started;
-    pid_t tid;
-};
-
-static struct H1Worker worker;
-static void (*ipi_drain)(void);
-static void (*ipi_return)(void *);
-static void (*secondary_entry)(void *);
-static void *secondary_arg;
 /*
  * SECONDARY_RUN is a request the worker has not taken yet; it moves it to
  * SECONDARY_TAKEN before acting on it, so the boot thread can withdraw a
  * request that was never taken (h2_stop_online()) without racing it.
  */
 enum SecondaryRequest { SECONDARY_IDLE, SECONDARY_RUN, SECONDARY_TAKEN };
-static atomic_uint secondary_request;
-/* Set by the worker once it no longer waits for requests. */
-static atomic_uint worker_leaving;
-/* The worker was left held in the host after a withdrawn online start. */
-static int worker_abandoned;
+
+/* The host thread of one secondary guest CPU and its bring-up state */
+struct H1Worker
+{
+    thrd_t thread;
+    int readiness[2];
+    int stop[2];
+    unsigned int number;            /* guest CPU */
+    unsigned int host_cpu;          /* Linux CPU it is pinned to */
+    int started;                    /* created and not joined */
+    pid_t tid;
+    atomic_uint request;            /* enum SecondaryRequest */
+    /* Set by the worker once it no longer waits for requests. */
+    atomic_uint leaving;
+    /*
+     * Set once the CPU has been given up: the worker is no longer a CPU of
+     * the kernel. It must not run kernel code again, not even to drain
+     * IPIs on its way out.
+     */
+    atomic_uint released;
+    atomic_uint stop_online;        /* asked to leave the scheduler */
+    int online_started;
+    /* Left held in the host after a withdrawn online start */
+    int abandoned;
+    void (*entry)(void *);
+    void *arg;
+};
+
 /*
- * Set once a withdrawn start has been given up: the boot goes on with one
- * CPU and the worker is no longer a CPU of the kernel. It must not run
- * kernel code again, not even to drain IPIs on its way out.
+ * workers[k] is guest CPU k's thread, for 1 <= k < guest_cpus; guest CPU k
+ * runs on the k-th Linux CPU of the process's affinity mask, in ascending
+ * order, and the boot thread on the first. Both arrays are mapped at
+ * start-up for every eligible Linux CPU and never unmapped: a worker left
+ * held in the host may still look at its entry.
  */
-static atomic_uint worker_released;
-static atomic_uint secondary_stop;
-static int secondary_online_started;
-static struct HostCpuAffinity online_boot_affinity;
-static atomic_uint senders = H2_CLOSED;
+static struct H1Worker *workers;
+static atomic_uint *senders;
+static unsigned int eligible_cpus;
+static atomic_uint guest_cpus = 1;
+static unsigned int boot_host_cpu;
+static int boot_pinned;
+static struct HostCpuAffinity boot_affinity;
+static int (*host_join)(thrd_t, int *);
+static int (*host_mask)(int, const sigset_t *, sigset_t *);
+static int *boot_errno;
+static void (*ipi_drain)(void);
+static void (*ipi_return)(void *);
 static struct H1CPU boot_cpu;
 static unsigned long boot_gs;
 static int boot_gs_active;
@@ -202,7 +220,7 @@ static void h2_signal(int signo, siginfo_t *info, void *context)
         return;
 
     struct H1CPU *cpu = local_cpu();
-    if (cpu->number != 0 && atomic_load_explicit(&worker_released, memory_order_acquire))
+    if (cpu->worker && atomic_load_explicit(&cpu->worker->released, memory_order_acquire))
         return;
     uintptr_t start = (uintptr_t)cpu->alternate.ss_sp;
     uintptr_t address = (uintptr_t)&marker;
@@ -314,15 +332,20 @@ static unsigned int *h2_supervisor(void)
     return &local_cpu()->supervisor_depth;
 }
 
+/*
+ * Senders are admitted per target CPU, so that one CPU can be closed (a
+ * withdrawn secondary, the end of the run) while the others keep their
+ * IPIs. Closing waits until the senders already admitted have released.
+ */
 static int h2_acquire(unsigned int cpu)
 {
-    if (cpu > 1)
+    if (cpu >= atomic_load_explicit(&guest_cpus, memory_order_acquire))
         return 0;
 
-    unsigned int state = atomic_load_explicit(&senders, memory_order_relaxed);
+    unsigned int state = atomic_load_explicit(&senders[cpu], memory_order_relaxed);
     while (!(state & H2_CLOSED) && state < H2_CLOSED - 1)
     {
-        if (atomic_compare_exchange_weak_explicit(&senders, &state, state + 1,
+        if (atomic_compare_exchange_weak_explicit(&senders[cpu], &state, state + 1,
                                                   memory_order_acquire, memory_order_relaxed))
             return 1;
     }
@@ -331,18 +354,24 @@ static int h2_acquire(unsigned int cpu)
 
 static void h2_release(unsigned int cpu)
 {
-    (void)cpu;
-    atomic_fetch_sub_explicit(&senders, 1, memory_order_release);
+    atomic_fetch_sub_explicit(&senders[cpu], 1, memory_order_release);
 }
 
-static void notify_secondary(void)
+static void close_senders(unsigned int cpu)
+{
+    atomic_fetch_or_explicit(&senders[cpu], H2_CLOSED, memory_order_acq_rel);
+    while (atomic_load_explicit(&senders[cpu], memory_order_acquire) != H2_CLOSED)
+        sched_yield();
+}
+
+static void notify_worker(struct H1Worker *worker)
 {
     int saved_errno = errno;
     char byte = 0;
     ssize_t written;
 
     do
-        written = write(worker.stop[1], &byte, sizeof(byte));
+        written = write(worker->stop[1], &byte, sizeof(byte));
     while (written < 0 && errno == EINTR);
 
     /* A full pipe already has a notification waiting for the target. */
@@ -354,22 +383,16 @@ static void notify_secondary(void)
 static void h2_wake(unsigned int cpu)
 {
     int saved_errno = errno;
-    if (ipi_signal)
-    {
-        pid_t tid = cpu == 0 ? boot_tid : worker.tid;
-        if (syscall(SYS_tgkill, ipi_process, tid, ipi_signal) != 0)
-            _Exit(EXIT_FAILURE);
-        errno = saved_errno;
+    if (!ipi_signal)
         return;
-    }
-
-    /* The pipe transport uses the boot CPU's cooperative drain path. */
-    if (cpu != 0)
-        notify_secondary();
+    pid_t tid = cpu == 0 ? boot_tid : workers[cpu].tid;
+    if (syscall(SYS_tgkill, ipi_process, tid, ipi_signal) != 0)
+        _Exit(EXIT_FAILURE);
+    errno = saved_errno;
 }
 
 /*
- * The caller may be an AROS task, which a signal can move to the other
+ * The caller may be an AROS task, which a signal can move to another
  * thread. The thread's mask stack is only looked at while every signal is
  * blocked; apart, so that its address is not taken any earlier.
  */
@@ -393,7 +416,7 @@ static unsigned int h2_disable(void)
 {
     sigset_t all, previous;
     sigfillset(&all);
-    if (worker.mask(SIG_BLOCK, &all, &previous) != 0)
+    if (host_mask(SIG_BLOCK, &all, &previous) != 0)
         _Exit(EXIT_FAILURE);
     return push_mask(&previous);
 }
@@ -402,15 +425,8 @@ static void h2_restore(unsigned int flags)
 {
     sigset_t previous;
     pop_mask(flags, &previous);
-    if (worker.mask(SIG_SETMASK, &previous, NULL) != 0)
+    if (host_mask(SIG_SETMASK, &previous, NULL) != 0)
         _Exit(EXIT_FAILURE);
-}
-
-static void h2_close(void)
-{
-    atomic_fetch_or_explicit(&senders, H2_CLOSED, memory_order_acq_rel);
-    while (atomic_load_explicit(&senders, memory_order_acquire) != H2_CLOSED)
-        sched_yield();
 }
 
 static ssize_t read_event(int fd, void *event, size_t size)
@@ -426,11 +442,11 @@ static ssize_t read_event(int fd, void *event, size_t size)
 
 static int h1_worker(void *arg)
 {
-    const struct H1Worker *state = arg;
-    struct H1CPU cpu = { .number = 1, .host_errno = &errno,
-        .exec = { .IDNestCnt = -1, .TDNestCnt = -1 } };
+    struct H1Worker *state = arg;
+    struct H1CPU cpu = { .number = state->number, .host_errno = &errno,
+        .exec = { .IDNestCnt = -1, .TDNestCnt = -1 }, .worker = state };
     unsigned long previous_gs;
-    int gs_active = ipi_drain && install_cpu(&cpu, &previous_gs);
+    int gs_active = install_cpu(&cpu, &previous_gs);
     struct GuardedSignalStack stack = { 0 };
     sigset_t mask;
     struct H1Ready report = { .state = 'E', .cpu = cpu.number,
@@ -441,27 +457,26 @@ static int h1_worker(void *arg)
     int mapped = map_signal_stack(&stack);
     int stack_active = mapped && sigaltstack(&stack.stack, NULL) == 0;
 
-    int placed = !ipi_drain || (host_cpu_pin(state->host_cpu) &&
-        host_cpu_running_on(state->host_cpu));
+    int placed = host_cpu_pin(state->host_cpu) && host_cpu_running_on(state->host_cpu);
     if (!placed)
         report.state = 'A';
 
-    if (placed && stack_active && (!ipi_drain || (gs_active && local_cpu() == &cpu)) &&
-        cpu.host_errno != state->boot_errno &&
-        state->mask(SIG_SETMASK, NULL, &mask) == 0 &&
+    if (placed && stack_active && gs_active && local_cpu() == &cpu &&
+        cpu.host_errno != boot_errno &&
+        host_mask(SIG_SETMASK, NULL, &mask) == 0 &&
         sigismember(&mask, SIGALRM) == 1 && sigismember(&mask, SIGVTALRM) == 1 &&
         sigismember(&mask, SIGIO) == 1 && sigismember(&mask, SIGUSR1) == 1 &&
         sigismember(&mask, SIGUSR2) == 1)
         report.state = 'R';
 
     sigset_t wake_mask;
-    if (report.state == 'R' && ipi_signal)
+    if (report.state == 'R')
     {
         cpu.alternate = stack.stack;
         sigemptyset(&wake_mask);
         sigaddset(&wake_mask, ipi_signal);
         ipi_participant = 1;
-        if (state->mask(SIG_UNBLOCK, &wake_mask, NULL) != 0)
+        if (host_mask(SIG_UNBLOCK, &wake_mask, NULL) != 0)
             report.state = 'E';
     }
 
@@ -479,36 +494,31 @@ static int h1_worker(void *arg)
         do
         {
             count = read_event(state->stop[0], events, sizeof(events));
-            if (count > 0 && ipi_drain)
+            if (count > 0)
             {
                 unsigned int request = SECONDARY_RUN;
-                if (atomic_compare_exchange_strong_explicit(&secondary_request, &request, SECONDARY_TAKEN,
+                if (atomic_compare_exchange_strong_explicit(&state->request, &request, SECONDARY_TAKEN,
                                                             memory_order_acq_rel, memory_order_acquire))
                 {
                     sigset_t saved;
-                    if (state->mask(SIG_SETMASK, NULL, &saved) != 0)
+                    if (host_mask(SIG_SETMASK, NULL, &saved) != 0)
                         _Exit(EXIT_FAILURE);
-                    secondary_entry(secondary_arg);
+                    state->entry(state->arg);
                     if (!host_cpu_running_on(state->host_cpu))
                         _Exit(EXIT_FAILURE);
-                    if (state->mask(SIG_SETMASK, &saved, NULL) != 0)
+                    if (host_mask(SIG_SETMASK, &saved, NULL) != 0)
                         _Exit(EXIT_FAILURE);
-                    atomic_store_explicit(&secondary_request, SECONDARY_IDLE, memory_order_release);
+                    atomic_store_explicit(&state->request, SECONDARY_IDLE, memory_order_release);
                 }
-                if (!ipi_participant)
-                    drain_on_cpu();
             }
-        } while (count > 0 && ipi_drain);
+        } while (count > 0);
         clean = count == 0;
-        if (ipi_participant)
-        {
-            if (state->mask(SIG_BLOCK, &wake_mask, NULL) != 0)
-                _exit(EXIT_FAILURE);
-            if (!atomic_load_explicit(&worker_released, memory_order_acquire))
-                drain_on_cpu();
-        }
+        if (host_mask(SIG_BLOCK, &wake_mask, NULL) != 0)
+            _exit(EXIT_FAILURE);
+        if (!atomic_load_explicit(&state->released, memory_order_acquire))
+            drain_on_cpu();
     }
-    atomic_store_explicit(&worker_leaving, 1, memory_order_release);
+    atomic_store_explicit(&state->leaving, 1, memory_order_release);
     if (gs_active && syscall(SYS_arch_prctl, ARCH_SET_GS, previous_gs) != 0)
         clean = 0;
     stack_t disabled = { .ss_flags = SS_DISABLE };
@@ -520,162 +530,206 @@ static int h1_worker(void *arg)
     return clean ? 0 : 1;
 }
 
-static int stop_worker(void)
+static void close_pipe_end(int *fd)
 {
-    int result = 1;
-    if (worker_abandoned && !atomic_load_explicit(&worker_leaving, memory_order_acquire))
+    if (*fd >= 0)
     {
-        fputs("[SMP] secondary vCPU thread still held in the host; not joined\n", stderr);
-        return 1;
+        close(*fd);
+        *fd = -1;
     }
-    if (ipi_drain)
-        h2_close();
-    if (secondary_online_started)
+}
+
+/*
+ * Wait for a worker that was asked to go (its request pipe closed) and
+ * join it. Returns 1 when joined with a clean exit; 0 on a failed join;
+ * -1 when it did not leave within the bound (still held in the host).
+ */
+static int join_worker(struct H1Worker *worker, unsigned int bound_ms)
+{
+    for (unsigned int wait = 0; !atomic_load_explicit(&worker->leaving, memory_order_acquire); wait++)
     {
-        atomic_store_explicit(&secondary_stop, 1, memory_order_release);
-        h2_wake(1);
-    }
-    if (worker.stop[1] >= 0)
-    {
-        close(worker.stop[1]);
-        worker.stop[1] = -1;
-    }
-    /*
-     * A worker held up in the host (for instance a secondary that never
-     * answered its online request) cannot be joined: do not wait for it
-     * forever. The process cannot continue without its vCPU thread's
-     * cleanup, so it ends here, with a failure status.
-     */
-    for (unsigned int wait = 0; !atomic_load_explicit(&worker_leaving, memory_order_acquire); wait++)
-    {
-        if (wait == 10000)
-        {
-            fputs("[SMP] vCPU worker did not stop; exiting without joining it\n", stderr);
-            _exit(EXIT_FAILURE);
-        }
+        if (wait == bound_ms)
+            return -1;
         struct timespec pause = { 0, 1000000 };
         nanosleep(&pause, NULL);
     }
-    if (worker.join(worker.thread, &result) != thrd_success)
+    int result = 1;
+    if (host_join(worker->thread, &result) != thrd_success)
         return 0;
-    close(worker.stop[0]);
-    worker.started = 0;
+    close_pipe_end(&worker->stop[0]);
+    worker->started = 0;
     return result == 0;
 }
 
-static int h2_start_online(void (*entry)(void *), void *arg)
+/* At the end of the run: ask a secondary to leave the scheduler and join it */
+static int stop_worker(struct H1Worker *worker)
 {
-    if (!ipi_signal || secondary_online_started || !h2_acquire(1))
-        return 0;
-    unsigned int boot_cpu_id;
-    if (!host_cpu_affinity(&online_boot_affinity))
+    if (worker->abandoned && !atomic_load_explicit(&worker->leaving, memory_order_acquire))
     {
-        h2_release(1);
+        fprintf(stderr, "[SMP] guest CPU %u vCPU thread still held in the host; not joined\n",
+                worker->number);
+        return 1;
+    }
+    if (worker->online_started)
+    {
+        atomic_store_explicit(&worker->stop_online, 1, memory_order_release);
+        h2_wake(worker->number);
+    }
+    close_pipe_end(&worker->stop[1]);
+    /*
+     * A worker held up in the host cannot be joined: do not wait for it
+     * forever. The process cannot continue without its vCPU thread's
+     * cleanup, so it ends here, with a failure status.
+     */
+    int joined = join_worker(worker, 10000);
+    if (joined < 0)
+    {
+        fprintf(stderr, "[SMP] guest CPU %u vCPU worker did not stop; exiting without joining it\n",
+                worker->number);
+        _exit(EXIT_FAILURE);
+    }
+    return joined;
+}
+
+/*
+ * Give up a secondary that is not, or no longer, online, and every one
+ * above it: CPUs stay numbered without gaps. Their threads, stacks and
+ * request pipes go now rather than at exit, and from here they run no
+ * kernel code: no IPI drain on the way out, and their IPI signal handler
+ * returns at once. A thread still held in the host (it never took its
+ * request) cannot be joined; it is marked abandoned. It can no longer
+ * enter the scheduler, since the request it would act on is gone, and it
+ * leaves on its own when it sees its pipe closed.
+ */
+static void release_workers_from(unsigned int first, int withdrawn)
+{
+    unsigned int count = atomic_load_explicit(&guest_cpus, memory_order_acquire);
+    if (first >= count)
+        return;
+    atomic_store_explicit(&guest_cpus, first, memory_order_release);
+    for (unsigned int cpu = first; cpu < count; cpu++)
+    {
+        struct H1Worker *worker = &workers[cpu];
+        atomic_store_explicit(&worker->released, 1, memory_order_release);
+        close_senders(cpu);
+        close_pipe_end(&worker->stop[1]);
+    }
+    for (unsigned int cpu = first; cpu < count; cpu++)
+    {
+        struct H1Worker *worker = &workers[cpu];
+        const char *why = cpu != first ? "released" :
+            withdrawn ? "request withdrawn before it was taken" : "returned";
+        if (join_worker(worker, 2000) > 0)
+            fprintf(stderr, "[SMP] guest CPU %u %s; vCPU thread joined, its stack released\n",
+                    cpu, why);
+        else
+        {
+            worker->abandoned = 1;
+            fprintf(stderr, "[SMP] guest CPU %u %s; vCPU thread held in the host, abandoned\n",
+                    cpu, why);
+        }
+    }
+}
+
+static int restore_boot_affinity(void)
+{
+    if (!boot_pinned)
+        return 1;
+    int restored = syscall(SYS_sched_setaffinity, 0, boot_affinity.map_size,
+                           boot_affinity.words) == 0;
+    host_cpu_affinity_release(&boot_affinity);
+    boot_pinned = 0;
+    return restored;
+}
+
+static int h2_start_online(unsigned int cpu, void (*entry)(void *), void *arg)
+{
+    if (!ipi_signal || cpu == 0 || !h2_acquire(cpu))
+        return 0;
+    struct H1Worker *worker = &workers[cpu];
+    if (worker->online_started)
+    {
+        h2_release(cpu);
         return 0;
     }
-    if (online_boot_affinity.count < 2 ||
-        !host_cpu_at(&online_boot_affinity, 0, &boot_cpu_id) ||
-        boot_cpu_id == worker.host_cpu || !host_cpu_pin(boot_cpu_id))
+    /* The first secondary to start moves the boot thread to its own CPU */
+    if (!boot_pinned)
     {
-        host_cpu_affinity_release(&online_boot_affinity);
-        h2_release(1);
-        return 0;
+        if (!host_cpu_affinity(&boot_affinity))
+        {
+            h2_release(cpu);
+            return 0;
+        }
+        if (!host_cpu_pin(boot_host_cpu))
+        {
+            host_cpu_affinity_release(&boot_affinity);
+            h2_release(cpu);
+            return 0;
+        }
+        if (!host_cpu_running_on(boot_host_cpu))
+            _Exit(EXIT_FAILURE);
+        boot_pinned = 1;
+        fprintf(stderr, "[SMP] boot CPU 0 pinned to Linux CPU %u\n", boot_host_cpu);
     }
-    if (!host_cpu_running_on(boot_cpu_id))
-        _Exit(EXIT_FAILURE);
-    fprintf(stderr, "[SMP] online placement Linux CPUs %u and %u\n", boot_cpu_id, worker.host_cpu);
-    secondary_online_started = 1;
-    secondary_entry = entry;
-    secondary_arg = arg;
-    atomic_store_explicit(&secondary_request, SECONDARY_RUN, memory_order_release);
-    notify_secondary();
-    h2_release(1);
+    worker->online_started = 1;
+    worker->entry = entry;
+    worker->arg = arg;
+    atomic_store_explicit(&worker->request, SECONDARY_RUN, memory_order_release);
+    notify_worker(worker);
+    h2_release(cpu);
     return 1;
 }
 
 /* Block the wake while testing shutdown so a wake cannot slip before sleep. */
 static int h2_wait_online(void)
 {
+    struct H1Worker *worker = local_cpu()->worker;
     sigset_t wake, saved;
+    if (!worker)
+        return 0;
     sigemptyset(&wake);
     sigaddset(&wake, ipi_signal);
-    if (worker.mask(SIG_BLOCK, &wake, &saved) != 0)
+    if (host_mask(SIG_BLOCK, &wake, &saved) != 0)
         _Exit(EXIT_FAILURE);
-    if (!atomic_load_explicit(&secondary_stop, memory_order_acquire))
+    if (!atomic_load_explicit(&worker->stop_online, memory_order_acquire))
         sigsuspend(&saved);
-    if (worker.mask(SIG_SETMASK, &saved, NULL) != 0)
+    if (host_mask(SIG_SETMASK, &saved, NULL) != 0)
         _Exit(EXIT_FAILURE);
-    return !atomic_load_explicit(&secondary_stop, memory_order_acquire);
+    return !atomic_load_explicit(&worker->stop_online, memory_order_acquire);
 }
 
 /*
- * After a withdrawn online start the boot continues on one CPU: release
- * the vCPU thread, its alternate stack and its request pipe now rather
- * than at exit. From here the worker runs no kernel code: no IPI drain on
- * its way out, and its IPI signal handler returns at once. A thread that is still held in the host (it never took
- * the request) cannot be joined; it is marked abandoned. It can no longer
- * enter the scheduler, since the request it would act on is gone, and it
- * leaves on its own when it sees its pipe closed.
+ * Withdraw a secondary that did not report itself online in time, and
+ * give up every CPU above it. Its idle loop returns as soon as it sees the
+ * stop request, and the worker marks the request idle once the entry has
+ * returned; only then is the bootstrap task the kernel's again. When no
+ * secondary is left the boot thread's affinity is restored. Returns 0 if
+ * the secondary did not return within the bound.
  */
-static void release_withdrawn_worker(int withdrawn)
+static int h2_stop_online(unsigned int cpu)
 {
-    atomic_store_explicit(&worker_released, 1, memory_order_release);
-    if (ipi_drain)
-        h2_close();
-    if (worker.stop[1] >= 0)
-    {
-        close(worker.stop[1]);
-        worker.stop[1] = -1;
-    }
-    for (unsigned int wait = 0; wait < 2000; wait++)
-    {
-        if (atomic_load_explicit(&worker_leaving, memory_order_acquire))
-        {
-            int result = 1;
-            if (worker.join(worker.thread, &result) == thrd_success)
-            {
-                close(worker.stop[0]);
-                worker.started = 0;
-                fprintf(stderr, "[SMP] secondary %s; vCPU thread joined, its stack released\n",
-                        withdrawn ? "request withdrawn before it was taken" : "returned");
-                return;
-            }
-            break;
-        }
-        struct timespec pause = { 0, 1000000 };
-        nanosleep(&pause, NULL);
-    }
-    worker_abandoned = 1;
-    fputs("[SMP] secondary request withdrawn; vCPU thread held in the host, abandoned\n", stderr);
-}
-
-/*
- * Withdraw a secondary that did not report itself online in time. Its
- * idle loop returns as soon as it sees the stop request, and the worker
- * marks the request idle once the entry has returned; only then is the
- * bootstrap task the kernel's again. The boot thread's affinity is
- * restored. Returns 0 if the secondary did not return within the bound.
- */
-static int h2_stop_online(void)
-{
-    if (!secondary_online_started)
+    if (cpu == 0 || cpu >= atomic_load_explicit(&guest_cpus, memory_order_acquire))
         return 1;
-    atomic_store_explicit(&secondary_stop, 1, memory_order_release);
+    struct H1Worker *worker = &workers[cpu];
+    if (!worker->online_started)
+    {
+        release_workers_from(cpu, 1);
+        return 1;
+    }
+    atomic_store_explicit(&worker->stop_online, 1, memory_order_release);
     /* A request the worker never took is simply withdrawn. */
     unsigned int request = SECONDARY_RUN;
-    int withdrawn = atomic_compare_exchange_strong_explicit(&secondary_request, &request, SECONDARY_IDLE,
+    int withdrawn = atomic_compare_exchange_strong_explicit(&worker->request, &request, SECONDARY_IDLE,
                                                             memory_order_acq_rel, memory_order_acquire);
     if (!withdrawn)
-        h2_wake(1);
+        h2_wake(cpu);
     for (unsigned int wait = 0; wait < 2000; wait++)
     {
-        if (atomic_load_explicit(&secondary_request, memory_order_acquire) == SECONDARY_IDLE)
+        if (atomic_load_explicit(&worker->request, memory_order_acquire) == SECONDARY_IDLE)
         {
-            int restored = syscall(SYS_sched_setaffinity, 0, online_boot_affinity.map_size,
-                                   online_boot_affinity.words) == 0;
-            host_cpu_affinity_release(&online_boot_affinity);
-            secondary_online_started = 0;
-            release_withdrawn_worker(withdrawn);
+            worker->online_started = 0;
+            int restored = cpu != 1 || restore_boot_affinity();
+            release_workers_from(cpu, withdrawn);
             return restored;
         }
         struct timespec pause = { 0, 1000000 };
@@ -684,25 +738,41 @@ static int h2_stop_online(void)
     return 0;
 }
 
+/*
+ * At exit: close every CPU to senders, then let the secondaries leave the
+ * scheduler from the highest number down, so that the CPUs still running
+ * stay numbered below the online count.
+ */
 static void h1_shutdown(void)
 {
-    int join_needed = worker.started;
-    if (!join_needed && !boot_gs_active)
+    unsigned int count = atomic_load_explicit(&guest_cpus, memory_order_acquire);
+    if (count < 2 && !boot_gs_active)
         return;
 
-    int stopped = !join_needed || stop_worker();
-    if (secondary_online_started)
+    int stopped = 1;
+    unsigned int joined = 0, held = 0;
+    for (unsigned int cpu = 0; cpu < count; cpu++)
+        close_senders(cpu);
+    /* CPUs given up earlier are already closed; held ones are reported */
+    for (unsigned int cpu = eligible_cpus; cpu-- > 1;)
     {
-        if (syscall(SYS_sched_setaffinity, 0, online_boot_affinity.map_size,
-                    online_boot_affinity.words) != 0)
+        struct H1Worker *worker = &workers[cpu];
+        if (!worker->started)
+            continue;
+        if (!stop_worker(worker))
             stopped = 0;
-        host_cpu_affinity_release(&online_boot_affinity);
+        if (worker->started)
+            held++;
+        else
+            joined++;
     }
+    if (!restore_boot_affinity())
+        stopped = 0;
     if (boot_gs_active)
     {
         sigset_t all;
         sigfillset(&all);
-        if (worker.mask(SIG_BLOCK, &all, NULL) != 0)
+        if (host_mask(SIG_BLOCK, &all, NULL) != 0)
             _Exit(EXIT_FAILURE);
         ipi_participant = 0;
         if (deactivate_boot_cpu)
@@ -720,86 +790,88 @@ static void h1_shutdown(void)
         fputs("[SMP] secondary vCPU shutdown failed\n", stderr);
         _Exit(EXIT_FAILURE);
     }
-    if (join_needed && !worker.started)
-        fputs("[SMP] secondary vCPU thread joined\n", stderr);
-    else if (join_needed)
-        fputs("[SMP] secondary vCPU thread not joined; the process exits with it held in the host\n", stderr);
+    if (joined)
+        fprintf(stderr, "[SMP] secondary vCPU threads joined: %u\n", joined);
+    if (held)
+        fprintf(stderr, "[SMP] secondary vCPU threads not joined: %u; the process exits with them held in the host\n", held);
 }
 
-static int start_worker(void)
+/* Start guest CPU worker->number's thread and wait for it to report */
+static int start_worker(struct H1Worker *worker)
 {
-    /* Keep the ordinary bootstrap independent of optional host thread symbols. */
     int (*create)(thrd_t *, thrd_start_t, void *) = dlsym(RTLD_DEFAULT, "thrd_create");
-    worker.join = dlsym(RTLD_DEFAULT, "thrd_join");
-    worker.mask = dlsym(RTLD_DEFAULT, "pthread_sigmask");
-    worker.boot_errno = &errno;
-    if (!create || !worker.join || !worker.mask || atexit(h1_shutdown) != 0)
+    worker->readiness[0] = worker->readiness[1] = -1;
+    worker->stop[0] = worker->stop[1] = -1;
+    if (!create || pipe(worker->readiness) != 0)
         return 0;
-    if (pipe(worker.readiness) != 0)
-        return 0;
-    if (pipe(worker.stop) != 0)
+    if (pipe(worker->stop) != 0 || fcntl(worker->stop[1], F_SETFL, O_NONBLOCK) != 0)
     {
-        close(worker.readiness[0]);
-        close(worker.readiness[1]);
-        return 0;
-    }
-
-    if (ipi_drain && fcntl(worker.stop[1], F_SETFL, O_NONBLOCK) != 0)
-    {
-        close(worker.readiness[0]);
-        close(worker.readiness[1]);
-        close(worker.stop[0]);
-        close(worker.stop[1]);
+        close_pipe_end(&worker->readiness[0]);
+        close_pipe_end(&worker->readiness[1]);
+        close_pipe_end(&worker->stop[0]);
+        close_pipe_end(&worker->stop[1]);
         return 0;
     }
 
     sigset_t all, saved;
     sigfillset(&all);
-    int blocked = worker.mask(SIG_BLOCK, &all, &saved) == 0;
-    int started = blocked && create(&worker.thread, h1_worker, &worker) == thrd_success;
-    int restored = blocked && worker.mask(SIG_SETMASK, &saved, NULL) == 0;
+    int blocked = host_mask(SIG_BLOCK, &all, &saved) == 0;
+    int started = blocked && create(&worker->thread, h1_worker, worker) == thrd_success;
+    int restored = blocked && host_mask(SIG_SETMASK, &saved, NULL) == 0;
     if (!started)
     {
-        close(worker.readiness[0]);
-        close(worker.readiness[1]);
-        close(worker.stop[0]);
-        close(worker.stop[1]);
+        close_pipe_end(&worker->readiness[0]);
+        close_pipe_end(&worker->readiness[1]);
+        close_pipe_end(&worker->stop[0]);
+        close_pipe_end(&worker->stop[1]);
         return 0;
     }
 
-    worker.started = 1;
+    worker->started = 1;
     struct H1Ready report;
-    ssize_t count = read_event(worker.readiness[0], &report, sizeof(report));
-    close(worker.readiness[0]);
+    ssize_t count = read_event(worker->readiness[0], &report, sizeof(report));
+    close_pipe_end(&worker->readiness[0]);
 
     if (restored && count == sizeof(report) && report.state == 'R')
     {
-        worker.tid = report.tid;
-        if (ipi_drain)
-            fprintf(stderr, "[SMP] secondary guest CPU 1 pinned to Linux CPU %u\n", worker.host_cpu);
+        worker->tid = report.tid;
+        fprintf(stderr, "[SMP] guest CPU %u pinned to Linux CPU %u\n", worker->number, worker->host_cpu);
         return 1;
     }
 
-    int stopped = stop_worker();
-    if (stopped && count == sizeof(report) && report.state == 'A')
-        fputs("[SMP] secondary CPU placement failed; worker joined\n", stderr);
+    atomic_store_explicit(&worker->released, 1, memory_order_release);
+    close_pipe_end(&worker->stop[1]);
+    if (join_worker(worker, 10000) < 0)
+        _exit(EXIT_FAILURE);
+    fprintf(stderr, "[SMP] guest CPU %u could not start on Linux CPU %u%s; worker joined\n",
+            worker->number, worker->host_cpu, count == sizeof(report) && report.state == 'A' ?
+            " (placement failed)" : "");
     return 0;
 }
 
-static unsigned int eligible_cpus;
-
-static unsigned int h2_eligible_cpus(void)
+static unsigned int h2_cpu_count(void)
 {
-    return eligible_cpus;
+    return atomic_load_explicit(&guest_cpus, memory_order_acquire);
 }
 
+static void *map_zeroed(size_t size)
+{
+    void *map = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return map == MAP_FAILED ? NULL : map;
+}
+
+/*
+ * Bring up the IPI port and one vCPU thread per further Linux CPU of the
+ * process's affinity mask. A thread that cannot start ends the list: the
+ * CPUs already started stay, numbered without gaps.
+ */
 static int h2_start_with_return(void (*drain)(void), void (*on_return)(void *))
 {
     /* AROS_HOSTED_SMP=0 keeps the SMP kernel on one CPU, without the IPI port */
     const char *smp = getenv("AROS_HOSTED_SMP");
     if (smp && strcmp(smp, "0") == 0)
         return 0;
-    if (!atomic_is_lock_free(&senders))
+    if (!atomic_is_lock_free(&guest_cpus))
         return -1;
     struct HostCpuAffinity affinity;
     if (!host_cpu_affinity(&affinity))
@@ -809,9 +881,22 @@ static int h2_start_with_return(void (*drain)(void), void (*on_return)(void *))
     }
     eligible_cpus = affinity.count;
     fprintf(stderr, "[SMP] available host logical CPUs=%u\n", eligible_cpus);
-    int mapped = host_cpu_at(&affinity, eligible_cpus > 1 ? 1 : 0, &worker.host_cpu);
+    senders = map_zeroed(eligible_cpus * sizeof(*senders));
+    workers = map_zeroed(eligible_cpus * sizeof(*workers));
+    int mapped = senders && workers && host_cpu_at(&affinity, 0, &boot_host_cpu);
+    for (unsigned int cpu = 0; mapped && cpu < eligible_cpus; cpu++)
+    {
+        atomic_init(&senders[cpu], H2_CLOSED);
+        workers[cpu].number = cpu;
+        mapped = host_cpu_at(&affinity, cpu, &workers[cpu].host_cpu);
+    }
     host_cpu_affinity_release(&affinity);
-    if (!mapped)
+
+    /* Keep the ordinary bootstrap independent of optional host thread symbols. */
+    host_join = dlsym(RTLD_DEFAULT, "thrd_join");
+    host_mask = dlsym(RTLD_DEFAULT, "pthread_sigmask");
+    boot_errno = &errno;
+    if (!mapped || !host_join || !host_mask || atexit(h1_shutdown) != 0)
         return -1;
     if (!install_ipi_signal())
         return -1;
@@ -826,14 +911,13 @@ static int h2_start_with_return(void (*drain)(void), void (*on_return)(void *))
 
     ipi_drain = drain;
     ipi_return = on_return;
-    if (!start_worker())
-    {
-        if (syscall(SYS_arch_prctl, ARCH_SET_GS, boot_gs) != 0)
-            _Exit(EXIT_FAILURE);
-        boot_gs_active = 0;
-        restore_ipi_signal();
-        return -1;
-    }
+    unsigned int count = 1;
+    while (count < eligible_cpus && start_worker(&workers[count]))
+        count++;
+    if (count < eligible_cpus)
+        fprintf(stderr, "[SMP] guest CPU %u not started; %u of %u available host logical CPUs in use\n",
+                count, count, eligible_cpus);
+    atomic_store_explicit(&guest_cpus, count, memory_order_release);
     {
         sigset_t wake_mask;
         boot_cpu.alternate = boot_stack.stack;
@@ -842,11 +926,12 @@ static int h2_start_with_return(void (*drain)(void), void (*on_return)(void *))
         sigemptyset(&wake_mask);
         sigaddset(&wake_mask, ipi_signal);
         ipi_participant = 1;
-        if (worker.mask(SIG_UNBLOCK, &wake_mask, NULL) != 0)
+        if (host_mask(SIG_UNBLOCK, &wake_mask, NULL) != 0)
             return -1;
     }
 
-    atomic_store_explicit(&senders, 0, memory_order_release);
+    for (unsigned int cpu = 0; cpu < count; cpu++)
+        atomic_store_explicit(&senders[cpu], 0, memory_order_release);
     return 1;
 }
 
@@ -878,7 +963,7 @@ const struct HostedIPI Host_H2_IPI =
     .on_exit = h2_on_exit,
     .context_errno = h2_context_errno,
     .exec_state = h2_exec_state,
-    .eligible_cpus = h2_eligible_cpus,
+    .cpu_count = h2_cpu_count,
     .install_boot_stack = install_boot_stack,
     .start_with_return = h2_start_with_return,
     .arm_quantum = h2_arm_quantum,

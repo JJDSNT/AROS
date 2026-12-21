@@ -545,10 +545,14 @@ static struct Task *hosted_create_task_with_stack(struct KernelBase *KernelBase,
     return task;
 }
 
+/*
+ * A secondary's idle entry. CPUs come online in order, so CPU n going
+ * online makes the online CPUs 0..n; they leave in the opposite order.
+ */
 static void hosted_online_idle(void *unused)
 {
     (void)unused;
-    __atomic_store_n(&hosted_online_cpus, 2, __ATOMIC_RELEASE);
+    __atomic_store_n(&hosted_online_cpus, krnIPIPortThisCPU() + 1, __ATOMIC_RELEASE);
     for (;;)
     {
         int waiting = hosted_ipi->wait_online();
@@ -562,9 +566,10 @@ static void hosted_secondary_online(void *arg)
 {
     struct Task *task = arg;
     struct KernelBase *KernelBase = getKernelBase();
+    ULONG cpu = krnIPIPortThisCPU();
     ULONG flags = krnIPIPortIntrDisable();
     SUPERVISOR_ENTER;
-    core_HostedBootstrapRunning(task, 1, TRUE);
+    core_HostedBootstrapRunning(task, cpu, TRUE);
     SCHEDQUANTUM_SET(SCHEDQUANTUM_VALUE);
     SCHEDELAPSED_SET(SCHEDQUANTUM_GET);
     SUPERVISOR_LEAVE;
@@ -576,49 +581,55 @@ static void hosted_secondary_online(void *arg)
     flags = krnIPIPortIntrDisable();
     SUPERVISOR_ENTER;
     core_HostedCancelDispatchQuantum();
-    __atomic_store_n(&hosted_online_cpus, 1, __ATOMIC_RELEASE);
-    core_HostedBootstrapRunning(task, 1, FALSE);
+    __atomic_store_n(&hosted_online_cpus, cpu, __ATOMIC_RELEASE);
+    core_HostedBootstrapRunning(task, cpu, FALSE);
     SUPERVISOR_LEAVE;
     krnIPIPortIntrRestore(flags);
-    nbug("[SMP] secondary left the scheduler before shutdown\n");
+    nbug("[SMP] CPU %u left the scheduler before shutdown\n", (unsigned int)cpu);
 }
 
 enum HostedOnlineStart { ONLINE_STARTED, ONLINE_UNAVAILABLE, ONLINE_LOST };
 
 /*
- * Bring CPU 1 into the scheduler. ONLINE_UNAVAILABLE means nothing of the
- * attempt is left: the boot continues with one CPU, as the roadmap asks.
- * ONLINE_LOST means the secondary took the task and could not be confirmed
- * to have given it back, so the boot cannot continue safely.
+ * Bring secondary CPU cpu into the scheduler; CPUs 0..cpu-1 are online.
+ * ONLINE_UNAVAILABLE means nothing of the attempt is left: the boot
+ * continues with the CPUs already online, the bootstrap having given up
+ * this one and those above it. ONLINE_LOST means the secondary took the
+ * task and could not be confirmed to have given it back, so the boot
+ * cannot continue safely.
  */
-static enum HostedOnlineStart hosted_start_online_secondary(struct KernelBase *KernelBase)
+static enum HostedOnlineStart hosted_start_online_secondary(struct KernelBase *KernelBase, ULONG cpu)
 {
-    struct Task *task = hosted_create_task_with_stack(KernelBase, 1);
+    struct Task *task = hosted_create_task_with_stack(KernelBase, cpu);
     const struct TagItem tags[] = {{ TAG_DONE, 0 }};
     void *mask = task ? Exec_AllocTaskCPUMask(task, SysBase) : NULL;
     if (mask && PrepareContext(task, hosted_online_idle, krn_HostedReturnBootstrap, tags, SysBase))
     {
         KrnClearCPUMask(mask);
-        KrnGetCPUMask(1, mask);
+        KrnGetCPUMask(cpu, mask);
         task->tc_Node.ln_Pri = -128;
         task->tc_IDNestCnt = -1;
-        if (hosted_ipi->start_online(hosted_secondary_online, task))
+        if (hosted_ipi->start_online(cpu, hosted_secondary_online, task))
         {
             AROS_HOST_BARRIER
             for (ULONG spin = 0; spin < 50000000; spin++)
             {
-                if (KrnGetCPUCount() == 2)
+                if (KrnGetCPUCount() == cpu + 1)
                     return ONLINE_STARTED;
                 asm volatile("pause" ::: "memory");
             }
             /* Ask the secondary to leave; it gives the task back on return. */
-            if (!hosted_ipi->stop_online())
+            if (!hosted_ipi->stop_online(cpu))
                 return ONLINE_LOST;
             AROS_HOST_BARRIER
-            if (KrnGetCPUCount() != 1)
+            if (KrnGetCPUCount() != cpu)
                 return ONLINE_LOST;
+            krn_DisposeBootstrapTask(task, KernelBase, SysBase);
+            return ONLINE_UNAVAILABLE;
         }
     }
+    hosted_ipi->stop_online(cpu);
+    AROS_HOST_BARRIER
     if (task)
         krn_DisposeBootstrapTask(task, KernelBase, SysBase);
     return ONLINE_UNAVAILABLE;
@@ -683,7 +694,7 @@ int core_Start(void *libc)
     sa.sa_flags = SA_RESTART;
 #ifdef AROS_LINUX_HOSTED_IPI
     /* The interrupted task's stack must be reusable as soon as it is queued. */
-    if (HostIFace->Version < HOSTINTERFACE_SMP_VERSION ||
+    if (HostIFace->Version != HOSTINTERFACE_SMP_VERSION ||
         !HostIFace->h2 || !HostIFace->h2->install_boot_stack)
     {
         nbug("[SMP] bootstrap does not provide hosted SMP\n");
@@ -801,15 +812,16 @@ int core_Start(void *libc)
         __atomic_store_n(&hosted_exec_slots, 1, __ATOMIC_RELEASE);
         krnIPIPortIntrRestore(flags);
 
-        /* Two CPUs: the bootstrap runs one secondary (milestone 3: N) */
-        ULONG capacity = 2;
+        /* One guest CPU per Linux CPU the bootstrap could start a thread on */
+        ULONG capacity = hosted_ipi->cpu_count();
+        AROS_HOST_BARRIER
         if (!krnIPICallInit(capacity) || !cpu_SetupLocalAccounting())
         {
             nbug("[SMP] hosted IPI calls could not start\n");
             return FALSE;
         }
         __atomic_store_n(&hosted_affinity_capacity, capacity, __ATOMIC_RELEASE);
-        online = hosted_ipi->eligible_cpus() > 1;
+        online = capacity > 1;
         if (!online)
             nbug("[SMP] secondary CPU unavailable; continuing with one online CPU\n");
     }
@@ -825,24 +837,36 @@ int core_Start(void *libc)
     }
     if (online)
     {
+        ULONG capacity = core_HostedAffinityCapacity();
         __atomic_store_n(&hosted_runtime_ipi, 1, __ATOMIC_RELEASE);
-        enum HostedOnlineStart start = hosted_start_online_secondary(KernelBase);
-        if (start == ONLINE_LOST)
+        for (ULONG cpu = 1; cpu < capacity; cpu++)
         {
-            nbug("[SMP] secondary CPU kept its bootstrap task; cannot continue\n");
-            return FALSE;
+            enum HostedOnlineStart start = hosted_start_online_secondary(KernelBase, cpu);
+            if (start == ONLINE_LOST)
+            {
+                nbug("[SMP] CPU %u kept its bootstrap task; cannot continue\n", (unsigned int)cpu);
+                return FALSE;
+            }
+            if (start == ONLINE_UNAVAILABLE)
+            {
+                nbug("[SMP] CPU %u unavailable; CPUs from %u on are not used\n",
+                     (unsigned int)cpu, (unsigned int)cpu);
+                break;
+            }
         }
-        if (start == ONLINE_UNAVAILABLE)
+        ULONG count = KrnGetCPUCount();
+        /* No mask or IPI is aimed at a CPU that did not come online */
+        __atomic_store_n(&hosted_affinity_capacity, count, __ATOMIC_RELEASE);
+        if (count == 1)
         {
-            /* Continue as the one-CPU SMP build: no CPU 1 to schedule or signal. */
+            /* Continue as the one-CPU SMP build: no other CPU to schedule or signal. */
             __atomic_store_n(&hosted_runtime_ipi, 0, __ATOMIC_RELEASE);
-            __atomic_store_n(&hosted_affinity_capacity, 1, __ATOMIC_RELEASE);
             online = FALSE;
             nbug("[SMP] secondary CPU unavailable; continuing with one online CPU\n");
         }
     }
     if (online)
-        nbug("[SMP] Exec scheduler active on two online CPUs\n");
+        nbug("[SMP] Exec scheduler active on %u online CPUs\n", (unsigned int)KrnGetCPUCount());
     else
         nbug("[SMP] Exec scheduler affinity active on one online CPU\n");
 #endif
