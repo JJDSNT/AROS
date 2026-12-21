@@ -90,6 +90,7 @@ struct unixio_base
     struct MinList	   intList;		/* User's interrupts list			*/
 #if defined(__AROSEXEC_SMP__)
     spinlock_t		   intLock;		/* intList against the SIGIO walk on CPU 0	*/
+    struct uioInterrupt   *intCurrent;		/* Node whose handler the walk is in		*/
 #endif
     struct SignalSemaphore lock;		/* Singleton creation lock			*/
 };

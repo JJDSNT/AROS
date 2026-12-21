@@ -139,12 +139,18 @@ static int poll_fd(int fd, int req_mode, struct unixio_base *ud)
 /*
  * The SIGIO handler walks intList on the CPU that takes host device
  * signals, and calls each handler there. AddInterrupt and RemInterrupt may
- * run on another CPU, where Disable() does not keep the walk out: on SMP
- * the list has a spinlock, taken under Disable() by them and by the walk,
- * which holds it while it calls the handlers. Once RemInterrupt() has
- * returned, the node's handler is not running and will not run, as on one
- * CPU, so its owner may free it. A handler must not add or remove
- * interrupts itself.
+ * run on another CPU, where Disable() does not keep the walk out. On SMP
+ * the list has a spinlock, taken under Disable() by them and by the walk.
+ *
+ * The walk does not hold the lock while it polls a descriptor or calls a
+ * handler: a handler may wait for another CPU (Signal() to a task there
+ * waits for a free call entry when all of them are queued on that CPU),
+ * and that CPU may be spinning for the lock with its interrupts disabled.
+ * Instead the walk records the node it is in, and RemInterrupt waits,
+ * with interrupts enabled between attempts, until the walk has left the
+ * node it removes. Once RemInterrupt() has returned, the node's handler
+ * is not running and will not run, as on one CPU, so its owner may free
+ * it. A handler must not remove interrupts itself.
  */
 #if defined(__AROSEXEC_SMP__)
 static void uio_LockInts(struct unixio_base *ud)
@@ -158,9 +164,39 @@ static void uio_UnlockInts(struct unixio_base *ud)
     APTR KernelBase = ud->KernelBase;
     KrnSpinUnLock(&ud->intLock);
 }
+
+/* The walk enters a node: it is recorded, and the list is free again */
+static void uio_EnterInt(struct unixio_base *ud, struct uioInterrupt *intnode)
+{
+    ud->intCurrent = intnode;
+    uio_UnlockInts(ud);
+}
+
+/* The walk leaves its node, and holds the list to step to the next one */
+static void uio_LeaveInt(struct unixio_base *ud)
+{
+    uio_LockInts(ud);
+    ud->intCurrent = NULL;
+}
+
+/* Called under Disable() with the lock held; returns the same way */
+static void uio_WaitIntIdle(struct unixio_base *ud, struct uioInterrupt *intnode)
+{
+    while (ud->intCurrent == intnode)
+    {
+        uio_UnlockInts(ud);
+        Enable();
+        asm volatile("pause" ::: "memory");
+        Disable();
+        uio_LockInts(ud);
+    }
+}
 #else
-#define uio_LockInts(ud)   ((void)(ud))
-#define uio_UnlockInts(ud) ((void)(ud))
+#define uio_LockInts(ud)            ((void)(ud))
+#define uio_UnlockInts(ud)          ((void)(ud))
+#define uio_EnterInt(ud, intnode)   ((void)(ud))
+#define uio_LeaveInt(ud)            ((void)(ud))
+#define uio_WaitIntIdle(ud, intnode) ((void)(ud))
 #endif
 
 static void SigIO_IntServer(struct unixio_base *ud, void *unused)
@@ -173,7 +209,10 @@ static void SigIO_IntServer(struct unixio_base *ud, void *unused)
     for (intnode = (struct uioInterrupt *)ud->intList.mlh_Head; intnode->Node.mln_Succ;
          intnode = (struct uioInterrupt *)intnode->Node.mln_Succ)
     {
-        int mode = poll_fd(intnode->fd, intnode->mode, ud);
+        int mode;
+
+        uio_EnterInt(ud, intnode);
+        mode = poll_fd(intnode->fd, intnode->mode, ud);
 
         if (mode > 0)
         {
@@ -181,6 +220,7 @@ static void SigIO_IntServer(struct unixio_base *ud, void *unused)
 
             intnode->handler(intnode->fd, mode, intnode->handlerData);
         }
+        uio_LeaveInt(ud);
     }
     uio_UnlockInts(ud);
 }
@@ -951,6 +991,7 @@ void UXIO__Hidd_UnixIO__RemInterrupt(OOP_Class *cl, OOP_Object *o, struct pHidd_
 
     Disable();
     uio_LockInts(data);
+    uio_WaitIntIdle(data, msg->Int);
 
     Remove((struct Node *)msg->Int);
 
@@ -1230,6 +1271,7 @@ static int UXIO_Init(LIBBASETYPEPTR LIBBASE)
     NewList((struct List *)&LIBBASE->intList);
 #if defined(__AROSEXEC_SMP__)
     KrnSpinInit(&LIBBASE->intLock);
+    LIBBASE->intCurrent = NULL;
 #endif
     InitSemaphore(&LIBBASE->lock);
 
