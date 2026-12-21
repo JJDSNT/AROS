@@ -122,7 +122,9 @@
     }
     else if (fresh)
     {
-        iet->iet_CpuAffinity = cur = fresh;
+        /* After its contents, for a reader that finds it by the pointer */
+        cur = fresh;
+        __atomic_store_n(&iet->iet_CpuAffinity, cur, __ATOMIC_RELEASE);
         fresh = NULL;
     }
     else
@@ -131,9 +133,9 @@
     /*
      * The mask was rewritten in place above and lock-free readers may have
      * seen it partly written. Publish it before reading the task's state:
-     * a CPU that switches the task out after this read also sees the whole
-     * new mask when it looks for work, and one that did so before it is
-     * covered by the request below.
+     * a CPU that makes the task ready after this read also sees the whole
+     * new mask when it compares itself with it, which it does after writing
+     * the state, and one that did so before is covered by the request below.
      */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     {
@@ -157,15 +159,18 @@
         KrnFreeCPUMask(fresh);
 
     /*
-     * Ask only the CPUs that have something to decide: those the new mask
-     * allows, when the task is waiting for one of them (ready) or must
-     * leave its CPU (running outside the mask), and that source CPU, which
-     * has to switch it out. A waiting task needs nothing: Signal() wakes it
-     * under its new mask. KrnScheduleCPU() is an interrupt-style request,
-     * so a Forbid() or Disable() of the caller is honoured on its own CPU.
+     * Ask only the CPUs that have something to decide. A task running
+     * outside the mask concerns those the new mask allows, and its source
+     * CPU, which has to switch it out. A task that was ready may since have
+     * been started under the old mask, by any CPU that allowed, so all are
+     * asked. A waiting task is asked for by nobody here: the CPU that makes
+     * it ready has to compare itself with the new mask, as
+     * exec_x86_resched.inc does. KrnScheduleCPU() is an interrupt-style
+     * request, so a Forbid() or Disable() of the caller is honoured on its
+     * own CPU.
      */
     if (kickReady || kickSource)
-        KrnScheduleCPU(cur);
+        KrnScheduleCPU(kickReady ? (APTR)TASKAFFINITY_ANY : cur);
     if (kickSource)
     {
         void *sourceMask = KrnAllocCPUMask();
@@ -175,6 +180,9 @@
             KrnScheduleCPU(sourceMask);
             KrnFreeCPUMask(sourceMask);
         }
+        else
+            /* The request must not be lost: ask every CPU */
+            KrnScheduleCPU((APTR)TASKAFFINITY_ANY);
     }
 
     return TRUE;

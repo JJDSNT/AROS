@@ -8,26 +8,19 @@
 /*
  * A port that defines KRN_SCHED_LEAVE_EXCLUDED_CPU has a running task leave
  * a CPU its affinity mask no longer allows, even with nothing else ready
- * here. SetTaskAffinity() rewrites the mask in place under the task's lock,
- * so the mask is only trusted when that lock can be had: a writer may be in
- * the middle of the rewrite, and the mask may look empty. A busy lock is
- * not waited for (the interrupted task may hold it); SetTaskAffinity()
- * reschedules this CPU again once it has finished.
+ * here. The mask is read without its lock, as everywhere in the scheduler.
+ * SetTaskAffinity() may be rewriting it in place, and it may look empty;
+ * the task then leaves for nothing, and is found again like any ready task.
  */
 static BOOL core_ScheduleExcluded(struct Task *task, cpuid_t cpuNo)
 {
     struct IntETask *iet = GetIntETask(task);
-    BOOL excluded = FALSE;
 
     if ((task->tc_State != TS_RUN) || !iet ||
         !(PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity))
         return FALSE;
-    if (!KrnSpinTryLock(&iet->iet_TaskLock, SPINLOCK_MODE_READ))
-        return FALSE;
-    excluded = !KRN_SCHED_CPU_IN_MASK(cpuNo, iet->iet_CpuAffinity);
-    KrnSpinUnLock(&iet->iet_TaskLock);
 
-    return excluded;
+    return !KRN_SCHED_CPU_IN_MASK(cpuNo, iet->iet_CpuAffinity);
 }
 #endif
 
@@ -291,18 +284,23 @@ void core_Switch(void)
 #endif
 
         DSCHED(bug("[Kernel:%03u]" DEBUGCOLOR_SET " %s: Setting '%s' @ 0x%p as ready" DEBUGCOLOR_RESET "\n", cpuNo, __func__, task->tc_Node.ln_Name, task);)
-#if defined(__AROSEXEC_SMP__) && defined(KRN_SCHED_NOTIFY_MIGRATION)
-        /* TaskRunning's lock is held: no CPU can remove and free it yet. */
-        migrating = (PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity) &&
-            GetIntETask(task) &&
-            !KRN_SCHED_CPU_IN_MASK(cpuNo, GetIntETask(task)->iet_CpuAffinity);
-#endif
 #if defined(__AROSEXEC_SMP__)
         KrnSpinLock(&PrivExecBase(SysBase)->TaskReadySpinLock, NULL,
                 SPINLOCK_MODE_WRITE);
 #endif
         task->tc_State = TS_READY;
         Enqueue(&SysBase->TaskReady, &task->tc_Node);
+#if defined(__AROSEXEC_SMP__) && defined(KRN_SCHED_NOTIFY_MIGRATION)
+        /*
+         * SetTaskAffinity() writes the mask and then reads the state; the
+         * state is written here before the mask is read, so one of the two
+         * sees the other's. TaskReady's lock keeps the task here meanwhile.
+         */
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        migrating = (PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity) &&
+            GetIntETask(task) &&
+            !KRN_SCHED_CPU_IN_MASK(cpuNo, GetIntETask(task)->iet_CpuAffinity);
+#endif
 #if defined(__AROSEXEC_SMP__)
         KrnSpinUnLock(&PrivExecBase(SysBase)->TaskReadySpinLock);
 #endif

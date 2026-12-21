@@ -110,14 +110,25 @@ static void X86_SetTaskState(struct Task *changeTask, ULONG newState, BOOL doloc
  * Both lists' locks are held across the move, taken in the order
  * TaskRunning, TaskReady, TaskWait, TaskSpinning, so the task is never on
  * no list with a state that names one.
+ *
+ * The caller chose this CPU to wake the task on by a mask that
+ * SetTaskAffinity() may have changed since, and it asks no CPU to look for
+ * a task it still saw waiting. A task is woken on a CPU that may run it, so
+ * a task made ready is compared with this CPU here. SetTaskAffinity()
+ * writes the mask and then reads the state, and here the state is written
+ * before the mask is read: one of the two sees the other's. If the task may
+ * not run here, the other CPUs are asked to look.
  */
 static void Exec_X86RescheduleTask(struct Task *reschTask, ULONG reschState,
                                    struct ExecBase *SysBase)
 {
 #if defined(__AROSEXEC_SMP__)
+#if defined(__AROS_KERNEL__)
+    struct KernelBase *KernelBase = __kernelBase;
+#endif
     ULONG oldState;
     spinlock_t *fromLock = NULL, *toLock, *first, *second;
-    BOOL unspin = FALSE;
+    BOOL unspin = FALSE, elsewhere = FALSE;
 #endif
 
     D(bug("[Exec:X86] %s(0x%p,%08x)\n", __func__, reschTask, reschState));
@@ -233,12 +244,24 @@ static void Exec_X86RescheduleTask(struct Task *reschTask, ULONG reschState,
     {
         /* The destination list's lock is held already */
         X86_SetTaskState(reschTask, reschState, FALSE, SysBase);
+        if ((reschState == TS_READY) &&
+            (PrivExecBase(SysBase)->IntFlags & EXECF_CPUAffinity) &&
+            GetIntETask(reschTask))
+        {
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            elsewhere = !KrnCPUInMask(KrnGetCPUNumber(),
+                                      GetIntETask(reschTask)->iet_CpuAffinity);
+        }
     }
 
     if (second)
         EXEC_SPINLOCK_UNLOCK(second);
     if (first)
         EXEC_SPINLOCK_UNLOCK(first);
+
+    /* The task may be running or gone by now: nothing of it is read here */
+    if (elsewhere)
+        KrnScheduleCPU((void *)TASKAFFINITY_ALL_BUT_SELF);
 #else
     if ((reschTask->tc_State != TS_INVALID) && (reschTask->tc_State != TS_RUN))
         Remove(&reschTask->tc_Node);
