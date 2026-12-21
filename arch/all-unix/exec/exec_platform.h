@@ -202,6 +202,8 @@ struct Hook;
 #define TS_UNSPIN 0x10
 #define EXEC_REMTASK_NEEDSSWITCH
 void Exec_HostedRescheduleTask(struct Task *, ULONG, struct ExecBase *);
+void core_HostedSupervisorEnter(void);
+void core_HostedSupervisorLeave(void);
 #define krnSysCallReschedTask(task, state) Exec_HostedRescheduleTask((task), (state), SysBase)
 
 extern void Kernel_49_KrnSpinInit(spinlock_t *, void *);

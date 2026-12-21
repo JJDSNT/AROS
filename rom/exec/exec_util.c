@@ -28,10 +28,13 @@ BOOL Exec_HostedPrepareAffinity(struct ExecBase *SysBase)
     return Exec_X86PrepareAffinity(SysBase);
 }
 
+/* In supervisor mode, as the native system call runs it */
 void Exec_HostedRescheduleTask(struct Task *task, ULONG state, struct ExecBase *SysBase)
 {
     Disable();
+    core_HostedSupervisorEnter();
     Exec_X86RescheduleTask(task, state, SysBase);
+    core_HostedSupervisorLeave();
     Enable();
 }
 #endif

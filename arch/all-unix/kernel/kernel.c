@@ -409,6 +409,27 @@ struct Task *core_HostedSpinThisTask(void)
     return GET_THIS_TASK;
 }
 
+/*
+ * A native port changes a task's state in a system call, in supervisor
+ * mode (SC_X86RESCHEDTASK), where KrnSpinLock() records no owner of the
+ * task list locks and changes no priority. The hosted Exec runs the same
+ * code as a task inside Disable(); it marks the CPU as in supervisor mode
+ * for that time so that the locks are taken as they are natively.
+ */
+void core_HostedSupervisorEnter(void)
+{
+    struct KernelBase *KernelBase = getKernelBase();
+
+    SUPERVISOR_ENTER;
+}
+
+void core_HostedSupervisorLeave(void)
+{
+    struct KernelBase *KernelBase = getKernelBase();
+
+    SUPERVISOR_LEAVE;
+}
+
 /* A reschedule IPI that finds a task running here switches it at once */
 static void hosted_ipi_signal_return(void *frame)
 {
