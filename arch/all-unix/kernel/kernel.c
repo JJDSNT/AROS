@@ -575,6 +575,28 @@ static struct Task *hosted_create_task_with_stack(struct KernelBase *KernelBase,
 }
 
 /*
+ * A secondary's idle task waits in the host for an IPI. A task made ready
+ * on another CPU that this one may also run (TASKAFFINITY_ANY) sends none:
+ * the CPU finds it only when it looks at the ready list again. The boot
+ * CPU does on each timer tick, and a native CPU on each local timer
+ * interrupt; the slice timer (one slice, four ticks) is too coarse for
+ * that, so the idle task looks once a tick (1/VBlankFrequency) instead.
+ * Each look is a scheduling point: the timer's callback asks for one.
+ */
+static void hosted_arm_idle_task_tick(void)
+{
+    struct KernelBase *KernelBase = getKernelBase();
+    ULONG hz = SysBase->VBlankFrequency ? SysBase->VBlankFrequency : 50;
+    ULONG flags = krnIPIPortIntrDisable();
+
+    core_HostedCancelDispatchQuantum();
+    if (!hosted_ipi->arm_quantum(1000000000U / hz, hosted_quantum_expired))
+        krnPanic(KernelBase, "Could not arm the hosted idle tick");
+    AROS_HOST_BARRIER
+    krnIPIPortIntrRestore(flags);
+}
+
+/*
  * A secondary's idle entry. CPUs come online in order, so CPU n going
  * online makes the online CPUs 0..n; they leave in the opposite order.
  */
@@ -584,6 +606,7 @@ static void hosted_online_idle(void *unused)
     __atomic_store_n(&hosted_online_cpus, krnIPIPortThisCPU() + 1, __ATOMIC_RELEASE);
     for (;;)
     {
+        hosted_arm_idle_task_tick();
         int waiting = hosted_ipi->wait_online();
         AROS_HOST_BARRIER
         if (!waiting)
