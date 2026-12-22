@@ -599,6 +599,7 @@ static void hosted_secondary_online(void *arg)
     ULONG flags = krnIPIPortIntrDisable();
     SUPERVISOR_ENTER;
     core_HostedBootstrapRunning(task, cpu, TRUE);
+    core_HostedCPULoadIdleTask(task);
     SCHEDQUANTUM_SET(SCHEDQUANTUM_VALUE);
     SCHEDELAPSED_SET(SCHEDQUANTUM_GET);
     SUPERVISOR_LEAVE;
@@ -610,6 +611,7 @@ static void hosted_secondary_online(void *arg)
     flags = krnIPIPortIntrDisable();
     SUPERVISOR_ENTER;
     core_HostedCancelDispatchQuantum();
+    core_HostedCPULoadIdleTask(NULL);
     __atomic_store_n(&hosted_online_cpus, cpu, __ATOMIC_RELEASE);
     core_HostedBootstrapRunning(task, cpu, FALSE);
     SUPERVISOR_LEAVE;
@@ -844,7 +846,8 @@ int core_Start(void *libc)
         /* One guest CPU per Linux CPU the bootstrap could start a thread on */
         ULONG capacity = hosted_ipi->cpu_count();
         AROS_HOST_BARRIER
-        if (!krnIPICallInit(capacity) || !cpu_SetupLocalAccounting())
+        if (!krnIPICallInit(capacity) || !cpu_SetupLocalAccounting() ||
+            !core_HostedCPULoadInit(capacity))
         {
             nbug("[SMP] hosted IPI calls could not start\n");
             return FALSE;

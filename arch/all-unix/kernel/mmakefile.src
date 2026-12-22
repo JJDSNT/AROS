@@ -49,6 +49,11 @@ FUNCS := cause cli issuper kernel_debug maygetchar sti setprotection schedulecpu
 	 obtaininput releaseinput getpagesize allockernelbase \
 	 allocpages freepages
 FILES := kernel_startup kernel kernel_cpu kernel_intr cpu_$(CPU)
+# Per-CPU figures for KrnGetCPUAttr() come with the Linux SMP port only
+# (all-linux make.opts); the ordinary build keeps the generic function.
+ifneq ($(filter -DAROS_LINUX_HOSTED_IPI,$(USER_CPPFLAGS)),)
+FUNCS += getcpuattr
+endif
 SUPPORTFILES := kernel_cpusupport
 
 %build_archspecific \

@@ -103,6 +103,11 @@ void core_HostedCancelDispatchQuantum(void);
 void core_HostedArmDispatchQuantum(void);
 void core_HostedArmIdleTick(void);
 void core_HostedDeviceSignals(struct PlatformData *pd, sigset_t *mask, BOOL block);
+ULONG core_HostedOnlineCPUCount(void);
+/* Per-CPU load (KATTR_CPULoad), kernel_cpu.c */
+BOOL core_HostedCPULoadInit(ULONG count);
+intptr_t core_HostedCPULoad(ULONG cpu);
+void core_HostedCPULoadIdleTask(struct Task *task);
 #endif
 
 struct SignalTranslation
