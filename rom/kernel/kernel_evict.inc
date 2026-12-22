@@ -5,15 +5,7 @@
 #if defined(__AROSEXEC_SMP__) && defined(FLAG_SCHEDEVICT_SET)
 #include <proto/kernel.h>
 #include <aros/types/spinlock_s.h>
-#if defined(AROS_LINUX_HOSTED_IPI)
-extern BOOL kernel_TaskEvictionPending(struct Task *task);
-#define CORE_TASK_EVICTION_PENDING(task) kernel_TaskEvictionPending(task)
-#else
-#include "etask.h"
-#define CORE_TASK_EVICTION_PENDING(task) \
-    ((task)->tc_Flags & TF_ETASK) && \
-    IntETask((task)->tc_UnionETask.tc_ETask)->iet_Evict
-#endif
+#include "kernel_evict.h"
 #include "exec_intern.h"
 
 /*
@@ -27,8 +19,10 @@ extern BOOL kernel_TaskEvictionPending(struct Task *task);
  * cpu_Switch() takes it off TaskRunning (TS_TOMBSTONED). The CPU is on its
  * own stack, as on every SMP port in kernel context, so from the moment
  * TS_INVALID is published nothing of the task is in use here and the
- * RemTask() that waits for it may free everything. The scheduler is told
- * (FLAG_SCHEDEVICT) not to look at the task again.
+ * RemTask() that waits for it may free everything (core_EvictComplete()).
+ * A scheduler that completes the eviction itself, for a task marked after
+ * the CPU's entry check, does it within cpu_Switch(); then it is not done
+ * again here.
  *
  * A task that removes itself is TS_REMOVED too, for a moment, but has no
  * iet_Evict: it has its RemTask() to finish.
@@ -46,14 +40,9 @@ static BOOL core_EvictTask(regs_t *regs)
         return FALSE;
 
     cpu_Switch(regs);
-    /*
-     * The CPU's Forbid() count was the task's, and goes with it; the next
-     * task would inherit it otherwise. (The Disable() count is set from
-     * the next task when it is dispatched.)
-     */
-    TDNESTCOUNT_SET(-1);
-    FLAG_SCHEDEVICT_SET;
-    __atomic_store_n(&task->tc_State, TS_INVALID, __ATOMIC_RELEASE);
+    /* The flag was clear on entry: set, the eviction is complete already */
+    if (!FLAG_SCHEDEVICT_ISSET)
+        core_EvictComplete(task);
     cpu_Dispatch(regs);
 
     return TRUE;

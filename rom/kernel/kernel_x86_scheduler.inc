@@ -4,6 +4,7 @@
     Shared x86 Exec scheduler. Each port supplies its CPU-local Exec
     accessors, affinity predicate, spinlocks and stack-alert callback.
 */
+#include "kernel_evict.h"
 #if defined(__AROSEXEC_SMP__) && defined(KRN_SCHED_LEAVE_EXCLUDED_CPU)
 /*
  * A port that defines KRN_SCHED_LEAVE_EXCLUDED_CPU has a running task leave
@@ -150,6 +151,9 @@ void core_Switch(void)
     BOOL doSwitch = TRUE;
 #if defined(__AROSEXEC_SMP__)
     BOOL park;
+#if defined(FLAG_SCHEDEVICT_SET)
+    BOOL evicted = FALSE;
+#endif
 #if defined(KRN_SCHED_NOTIFY_MIGRATION)
     BOOL migrating = FALSE;
 #endif
@@ -228,7 +232,21 @@ void core_Switch(void)
     newState = task->tc_State;
 #if defined(__AROSEXEC_SMP__)
     if (newState == TS_REMOVED)
+    {
         newState = TS_TOMBSTONED;
+#if defined(FLAG_SCHEDEVICT_SET)
+        /*
+         * Another CPU's RemTask() marked the task (under the TaskRunning
+         * lock, held here) and waits for this CPU to let go of it. The
+         * mark may have come after this CPU checked for it on entry
+         * (core_EvictTask()), when the task was already switching away
+         * by itself, in Wait() for one; this CPU will not return to it,
+         * so the eviction is completed here, below. A task that removes
+         * itself is never marked.
+         */
+        evicted = CORE_TASK_EVICTION_PENDING(task);
+#endif
+    }
     else if (park && (newState == TS_RUN))
         newState = TS_WAIT;
 #endif
@@ -361,6 +379,12 @@ void core_Switch(void)
         Exec_StackProbe(NULL, SysBase);
 #else
         Exec_StackProbe(task, SysBase);
+#endif
+
+#if defined(__AROSEXEC_SMP__) && defined(FLAG_SCHEDEVICT_SET)
+    /* Last: nothing of an evicted task is touched once it is TS_INVALID */
+    if (evicted)
+        core_EvictComplete(task);
 #endif
 }
 
