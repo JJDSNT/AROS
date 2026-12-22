@@ -261,6 +261,7 @@ static int h2_arm_quantum(unsigned int ns, void (*expire)(void))
     };
     const struct itimerspec quantum = {
         .it_value = { .tv_sec = ns / 1000000000U, .tv_nsec = ns % 1000000000U },
+        .it_interval = { .tv_sec = ns / 1000000000U, .tv_nsec = ns % 1000000000U },
     };
 
     /*
@@ -270,6 +271,13 @@ static int h2_arm_quantum(unsigned int ns, void (*expire)(void))
      * the task making the call kept the CPU from every other task of its
      * priority for as long as the call lasted, and an idle vCPU could
      * never time out at all.
+     *
+     * It fires once a slice until disarmed, as those periodic interrupts
+     * do. A one-shot slice that ran out while nothing else was ready left
+     * the vCPU with no interrupt at all: a task made ready later that this
+     * vCPU could run (TASKAFFINITY_ANY, made ready on another CPU, which
+     * does not signal it) then waited for an unrelated IPI, and an idle
+     * vCPU never took such work.
      *
      * Raw Linux timer IDs avoid a bootstrap dependency on librt.
      */
