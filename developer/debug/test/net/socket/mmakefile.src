@@ -37,6 +37,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-ioctl \
     cunit-net-iflist \
     cunit-net-ifnames \
+    cunit-net-ifupdown \
     cunit-net-inet6 \
     cunit-net-iovec \
     cunit-net-keepalive \

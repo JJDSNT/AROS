@@ -1281,6 +1281,10 @@ Nothing is left out there without `ENOMEM`. The other `NET_RT_` requests are not
   on it would `Remove()` it from the port again, through stale links. The request is made again
   when the interface is next online; one the driver answered "offline" just before, still waiting
   on the port when the interface is put down and up again, is taken back and sent again.
+- Whether the device is online is `SSF_ONLINE`, not `IFF_UP` (which can be set before `sana_up()`)
+  nor the count of reads with the driver (which includes those `sana_down()` aborted until
+  `sana_poll()` has seen them). Requests carry the interface's generation (`ss_gen`), which changes
+  when the device goes offline: a reply to an older request says nothing about its state now.
 - **DHCP across several interfaces.** The DHCP client (`kern/amiga_dhcp.c` launching `dhclient`) runs
   one socket per interface, each bound to its link, so a second interface (e.g. a Bluetooth PAN
   alongside ethernet) also gets an address; the default route, name servers and search domain follow
