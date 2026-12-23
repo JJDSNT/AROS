@@ -94,6 +94,7 @@ struct ip6q {
     int           ip6q_ttl;       /* time to live (ticks) */
     int           ip6q_nfrag;     /* # fragments received */
     int           ip6q_unfrglen;  /* unfragmentable part length */
+    int           ip6q_dead;      /* its fragments were at odds: takes no more */
 };
 
 struct ip6asfrag {
@@ -105,7 +106,7 @@ struct ip6asfrag {
     int               mff;       /* more fragments flag */
 };
 
-static struct ip6q ip6q = { &ip6q, &ip6q, NULL, 0, 0, {{0}}, {{0}}, 0, 0, 0 };
+static struct ip6q ip6q = { &ip6q, &ip6q, NULL, 0, 0, {{0}}, {{0}}, 0, 0, 0, 0 };
 static int ip6q_nfragpackets = 0;
 static int ip6_nfrags = 0;
 
@@ -133,6 +134,25 @@ frag6_freef(struct ip6q *q6)
 }
 
 /*
+ * frag6_kill - give a datagram up whose fragments overlap or are at odds
+ * about its end (RFC 8200 section 4.5), with those still to come: its queue
+ * stays, empty, until its time is over or its place is needed.
+ */
+static void
+frag6_kill(struct ip6q *q6)
+{
+    struct ip6asfrag *af6;
+
+    while((af6 = q6->ip6q_down) != NULL) {
+        q6->ip6q_down = af6->next;
+        m_freem(af6->m);
+        bsd_free(af6, M_FTABLE);
+        ip6_nfrags--;
+    }
+    q6->ip6q_dead = 1;
+}
+
+/*
  * frag6_input - process an IPv6 fragment.
  *
  * m contains the full packet with ip6 header.
@@ -145,7 +165,7 @@ frag6_input(struct mbuf *m, int off)
     struct ip6_hdr  *ip6;
     struct ip6_frag *fh;
     struct ip6q     *q6;
-    struct ip6asfrag *af6, *naf6;
+    struct ip6asfrag *af6, *naf6, *prev_af, *cur;
     int fragoff, frglen, mff;
     spl_t s;
 
@@ -170,6 +190,19 @@ frag6_input(struct mbuf *m, int off)
         return NULL;
     }
 
+    /* no more than a packet can have (RFC 8200 section 4.5): the pointer is
+     * to the Fragment Offset */
+    if(off - (int)sizeof(struct ip6_hdr) + fragoff + frglen > IPV6_MAXPACKET) {
+        icmp6_error(m, ICMP6_PARAM_PROB, ICMP6_PARAMPROB_HEADER,
+                    off + offsetof(struct ip6_frag, ip6f_offlg));
+        return NULL;
+    }
+    /* nothing in it, and more to come: only a place in the queue */
+    if(frglen == 0 && mff) {
+        m_freem(m);
+        return NULL;
+    }
+
     s = splimp();
 
     /* find existing reassembly queue */
@@ -178,6 +211,36 @@ frag6_input(struct mbuf *m, int off)
            IN6_ARE_ADDR_EQUAL(&q6->ip6q_src, &ip6->ip6_src) &&
            IN6_ARE_ADDR_EQUAL(&q6->ip6q_dst, &ip6->ip6_dst))
             break;
+    }
+
+    /*
+     * Its place among those that are here. The same one again, as a network
+     * may deliver it, is dropped and the rest waits on. One that overlaps
+     * another, that goes on after the last or ends before one that is here
+     * makes the whole datagram invalid.
+     */
+    prev_af = cur = NULL;
+    if(q6 != &ip6q) {
+        if(q6->ip6q_dead) {
+            splx(s);
+            m_freem(m);
+            return NULL;
+        }
+        for(cur = q6->ip6q_down; cur && cur->off < fragoff; cur = cur->next)
+            prev_af = cur;
+        if(cur && cur->off == fragoff && cur->frglen == frglen && !cur->mff == !mff) {
+            splx(s);
+            m_freem(m);
+            return NULL;
+        }
+        if((prev_af && (prev_af->off + prev_af->frglen > fragoff || !prev_af->mff)) ||
+                (cur && (fragoff + frglen > cur->off || !mff))) {
+            ip6stat.ip6s_fragdropped++;
+            frag6_kill(q6);
+            splx(s);
+            m_freem(m);
+            return NULL;
+        }
     }
 
     /*
@@ -245,23 +308,14 @@ frag6_input(struct mbuf *m, int off)
     af6->mff    = mff ? 1 : 0;
 
     /* insert in offset-sorted order */
-    {
-        struct ip6asfrag *prev_af = NULL;
-        struct ip6asfrag *cur;
-        for(cur = q6->ip6q_down; cur; cur = cur->next) {
-            if(cur->off > af6->off)
-                break;
-            prev_af = cur;
-        }
-        af6->next = cur;
-        af6->prev = prev_af;
-        if(prev_af)
-            prev_af->next = af6;
-        else
-            q6->ip6q_down = af6;
-        if(cur)
-            cur->prev = af6;
-    }
+    af6->next = cur;
+    af6->prev = prev_af;
+    if(prev_af)
+        prev_af->next = af6;
+    else
+        q6->ip6q_down = af6;
+    if(cur)
+        cur->prev = af6;
 
     q6->ip6q_nfrag++;
     ip6_nfrags++;
