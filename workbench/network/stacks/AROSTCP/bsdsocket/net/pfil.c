@@ -53,6 +53,7 @@
 
 #include <net/if.h>
 #include <net/pfil.h>
+#include <protos/net/if_protos.h>
 
 /*
  * THE MIAMI HOOKS (MiamiPFAddHook(), api/miami_api.c): their list, and how
@@ -285,6 +286,7 @@ pfil_miami_run(struct mbuf *m, struct ifnet *ifp, unsigned char type)
     struct MiamiPFBuffer pfb;
     unsigned char ifname[IFNAMSIZ + 3];
     void (*pfil_func)(struct Hook *, APTR, struct MiamiPFBuffer *);
+    u_int32_t gen = if_generation(ifp->if_index);
 
     pfb.flags = 0;
     pfb.data = mtod(m, unsigned char *);
@@ -301,7 +303,7 @@ pfil_miami_run(struct mbuf *m, struct ifnet *ifp, unsigned char type)
             pfh->pfil_link.mln_Succ;
             pfh = (struct packet_filter_hook *)pfh->pfil_link.mln_Succ) {
         DPF(kprintf("Checking handle 0x%p\n", pfh);)
-        if(pfh->pfil_ifindex != ifp->if_index || (type == MIAMIPFBPT_IP6 && !pfh->pfil_ip6))
+        if(pfh->pfil_ifindex != ifp->if_index || pfh->pfil_ifgen != gen || (type == MIAMIPFBPT_IP6 && !pfh->pfil_ip6))
             continue;
         pfil_func = (APTR)pfh->pfil_hook->h_Entry;
         DPF(kprintf("Executing packet filter routine: 0x%p\n", pfil_func);)

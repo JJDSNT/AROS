@@ -170,7 +170,9 @@ extern volatile LONG pfil_hooks;
 struct packet_filter_hook {
     struct MinNode pfil_link;
     int pfil_ifindex;           /* its interface: not the pointer, which another
-                                   one may have after this one is removed */
+                                   one may have after this one is removed, */
+    u_int32_t pfil_ifgen;       /* and the number's generation (net/if.c), as
+                                   another may have the number some day */
     struct Hook *pfil_hook;
     ULONG pfil_hooktype;
     UBYTE pfil_ip6;             /* asked for IPv6 packets too (MIAMITAG_IPV6) */

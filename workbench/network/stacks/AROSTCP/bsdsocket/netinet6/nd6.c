@@ -337,7 +337,7 @@ nd6_ifattach(struct ifnet *ifp)
  * nd6_ifdetach - release the per-interface ND state when an interface is
  * removed: its neighbour cache entries (each holds the ifp), the routers
  * and prefixes heard on it, and its nd6_ndi slot, which holds only scalar
- * config; the if_index itself is never reused.
+ * config: another interface may have the number later.
  * ------------------------------------------------------------------ */
 void
 nd6_ifdetach(struct ifnet *ifp)
