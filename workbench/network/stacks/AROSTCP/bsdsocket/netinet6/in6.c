@@ -723,6 +723,10 @@ in6_if_up(struct ifnet *ifp)
     D(bug("[AROSTCP:IN6] %s: ifp=%s%d flags=0x%x addrlen=%d\n",
           __func__, ifp->if_name, ifp->if_unit, ifp->if_flags, ifp->if_addrlen));
 
+    /* first: also an interface with a link-local address set by hand, or
+     * with none, hears a router */
+    nd6_ifattach(ifp);
+
     /* skip loopback - it already has ::1 */
     if(ifp->if_flags & IFF_LOOPBACK) {
         D(bug("[AROSTCP:IN6] %s: skip loopback\n", __func__));
@@ -840,11 +844,9 @@ in6_if_up(struct ifnet *ifp)
     in6_join_allnodes(ifp);
 
     /*
-     * Initialize ND state for this interface and start DAD.
+     * Start DAD.
      * After DAD completes, nd6_dad_timer() will send the first RS.
      */
-    D(bug("[AROSTCP:IN6] %s: calling nd6_ifattach\n", __func__));
-    nd6_ifattach(ifp);
     D(bug("[AROSTCP:IN6] %s: calling nd6_dad_start\n", __func__));
     nd6_dad_start(ia);
     D(bug("[AROSTCP:IN6] %s: done for %s%d\n", __func__, ifp->if_name, ifp->if_unit));
