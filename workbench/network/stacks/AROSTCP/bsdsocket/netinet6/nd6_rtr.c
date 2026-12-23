@@ -1059,9 +1059,44 @@ nd6_prefix_slaac(struct ifnet *ifp, struct nd_prefix *pr)
  * ================================================================== */
 
 /* ------------------------------------------------------------------
+ * nd6_rs_start - ask for the routers of a link, once the interface's
+ * link-local address is valid: up to ND6_MAX_RTR_SOLICITATIONS times,
+ * ND6_RTR_SOLICITATION_INTERVAL seconds apart, until one says that it is
+ * a default router (RFC 4861 section 6.3.7). One solicitation, or its
+ * answer, may be lost. An interface without state asks once.
+ * ------------------------------------------------------------------ */
+void
+nd6_rs_start(struct ifnet *ifp)
+{
+    struct nd_ifinfo *ndi = nd6_ifinfo(ifp);
+
+    nd6_rs_output(ifp);
+    if(ndi != NULL) {
+        ndi->rtr_soliciting = 1;
+        ndi->rtr_solicit_timer = nd6_now() + ND6_RTR_SOLICITATION_INTERVAL;
+    }
+}
+
+/* Each nd6_timer(), for every interface with state. */
+void
+nd6_rs_timer(struct nd_ifinfo *ndi, long now)
+{
+    if(ndi->rtr_soliciting == 0 || now < ndi->rtr_solicit_timer)
+        return;
+    if(ndi->rtr_soliciting >= ND6_MAX_RTR_SOLICITATIONS ||
+            !(ndi->ifp->if_flags & IFF_UP)) {
+        ndi->rtr_soliciting = 0;
+        return;
+    }
+    nd6_rs_output(ndi->ifp);
+    ndi->rtr_soliciting++;
+    ndi->rtr_solicit_timer = now + ND6_RTR_SOLICITATION_INTERVAL;
+}
+
+/* ------------------------------------------------------------------
  * nd6_rs_output - send a Router Solicitation on an interface.
  *
- * Called after DAD completes to discover routers on the link.
+ * Called by the two below.
  * ------------------------------------------------------------------ */
 void
 nd6_rs_output(struct ifnet *ifp)
@@ -1443,9 +1478,13 @@ nd6_ra_input(struct mbuf *m, int off, int icmp6len)
                 defrouter_del(dr);
                 defrouter_select();
             }
-        } else if(defrouter_insert(&src6, ifp, rtlifetime,
-                                   nd_ra->nd_ra_flags_reserved, rtpref) != NULL)
-            defrouter_select();
+        } else {
+            if(ndi != NULL)
+                ndi->rtr_soliciting = 0;    /* the link has one: stop asking */
+            if(defrouter_insert(&src6, ifp, rtlifetime,
+                                nd_ra->nd_ra_flags_reserved, rtpref) != NULL)
+                defrouter_select();
+        }
     }
 
     m_freem(m);

@@ -11,6 +11,10 @@
     3 s, sent to the interface's own link-local address, make a neighbour
     that is not there be given up after three times that.
 
+    And with its state an interface asks for routers three times, 4 s apart,
+    or until one answers (RFC 4861 section 6.3.7): counted with a packet
+    filter hook of miami.library's.
+
     Usage:  cunit-net-ndstate6 [IFNAME]  (default eth1). IFNAME needs a line
     of its own in the "interfaces" file, which is put back at the end, and
     nothing else should be using it.
@@ -21,13 +25,18 @@
 
 #include <proto/dos.h>
 #include <dos/var.h>
+#include <aros/asmcall.h>
+#include <utility/hooks.h>
+#include <libraries/miami.h>
 #include <bsdsocket/netcontrol.h>
 #include <sys/time.h>
 #include <net/if.h>
 #include <netinet/in_var.h>
 #include <netinet/icmp6.h>
+#include <defines/miami.h>      /* proto/miami.h and __CONFIG_ROADSHOW__ clash */
 
 struct Library *SocketBase = NULL;
+struct Library *MiamiBase = NULL;
 
 #define MANY    17
 
@@ -164,8 +173,8 @@ static int recreate(void)
     return configure(0, NULL) == 0 && index_of(ifname) == 0 && configure(1, NULL) == 0 && find_if();
 }
 
-/* A Router Advertisement, router lifetime 0, with this retransmission time. */
-static int send_ra(u_int32_t retrans)
+/* A Router Advertisement with this retransmission time and router lifetime. */
+static int send_ra(u_int32_t retrans, int lifetime)
 {
     struct nd_router_advert ra;
     struct sockaddr_in6 a;
@@ -174,6 +183,7 @@ static int send_ra(u_int32_t retrans)
     bzero(&ra, sizeof(ra));
     ra.nd_ra_type = ND_ROUTER_ADVERT;
     ra.nd_ra_retransmit = htonl(retrans);
+    ra.nd_ra_router_lifetime = htons(lifetime);
     bzero(&a, sizeof(a));
     a.sin6_len = sizeof(a);
     a.sin6_family = AF_INET6;
@@ -216,6 +226,74 @@ static int given_up(int last)
     return r;
 }
 
+/* The senders of the Router Solicitations on IFNAME's link: other hosts ask
+ * as well when it comes up, and are seen arriving. */
+#define SEEN    16
+static struct in6_addr sender[SEEN];
+static volatile ULONG seen;
+
+AROS_UFH3(static void, note_rs,
+          AROS_UFHA(struct Hook *, hook, A0),
+          AROS_UFHA(APTR, handle, A2),
+          AROS_UFHA(struct MiamiPFBuffer *, pfb, A1))
+{
+    AROS_USERFUNC_INIT
+
+    if (pfb->ptype == MIAMIPFBPT_IP6 && pfb->length > 40 && seen < SEEN &&
+            pfb->data[6] == IPPROTO_ICMPV6 && pfb->data[40] == ND_ROUTER_SOLICIT) {
+        memcpy(&sender[seen], pfb->data + 8, sizeof(sender[0]));
+        seen++;
+    }
+
+    AROS_USERFUNC_EXIT
+}
+
+/* IFNAME recreated and watched for `ticks'; with answer, a router answers its
+ * first solicitation. How many it sent; the tenths of a second of each in
+ * when[]. Its link-local address is a new one if its device's is. */
+static int watch(int ticks, int answer, int when[4])
+{
+    static struct Hook hook;
+    struct TagItem tags[] = {
+        { MIAMITAG_HOOKTYPE, MIAMICPU_M68KREG }, { MIAMITAG_IPV6, TRUE }, { TAG_DONE, 0 }
+    };
+    struct timeval t0, t;
+    int at[SEEN], n = 0, k = 0, found = 0;
+    APTR h;
+
+    hook.h_Entry = (HOOKFUNC)note_rs;
+    seen = 0;
+    if (configure(0, NULL) != 0 || configure(1, NULL) != 0 ||
+            (h = MiamiPFAddHook(&hook, (UBYTE *)ifname, tags)) == NULL)
+        return -1;
+    gettimeofday(&t0, NULL);
+    for (; ticks > 0; ticks -= 5) {
+        Delay(5);
+        gettimeofday(&t, NULL);
+        while (k < (int)seen)
+            at[k++] = (t.tv_sec - t0.tv_sec) * 10 + (t.tv_usec - t0.tv_usec) / 100000;
+        /* it asks when the address has been tested: found from then on */
+        if (k > 0 && !found && !(found = find_if()))
+            break;
+        for (; found && n < k; n++)
+            if (answer && memcmp(&sender[n], &linklocal, sizeof(linklocal)) == 0) {
+                answer = 0;
+                send_ra(0, 600);
+            }
+    }
+    MiamiPFRemoveHook(h);
+    if (!found)
+        return -1;
+    for (k = n = 0; k < (int)seen; k++)
+        if (memcmp(&sender[k], &linklocal, sizeof(linklocal)) == 0) {
+            if (n < 4)
+                when[n] = at[k];
+            n++;
+        }
+    printf("\n    Router Solicitations: %d, and %d of others on the link", n, (int)seen - n);
+    return n;
+}
+
 int init_suite(void) { return SocketBase != NULL ? 0 : -1; }
 int clean_suite(void) { return 0; }
 
@@ -226,7 +304,7 @@ void testNDSTATE6_DEFAULTS(void)
     int t;
 
     NEED_IF();
-    CU_ASSERT_EQUAL(send_ra(3000), 0);
+    CU_ASSERT_EQUAL(send_ra(3000, 0), 0);
     CU_ASSERT_FATAL(recreate());
     t = given_up(1);
     printf("\n    %s, index %u: given up after %d.%d s\n", ifname, ifindex, t / 10, t % 10);
@@ -246,11 +324,38 @@ void testNDSTATE6_HIGH_INDEX(void)
     }
     CU_ASSERT_FATAL(recreate());
     CU_ASSERT(ifindex > MANY);
-    CU_ASSERT_EQUAL(send_ra(3000), 0);
+    CU_ASSERT_EQUAL(send_ra(3000, 0), 0);
     t = given_up(2);
     printf("\n    %s, index %u, 3 s announced: given up after %d.%d s\n", ifname, ifindex, t / 10, t % 10);
     CU_ASSERT(t >= 80 && t < 150);
-    CU_ASSERT_EQUAL(send_ra(1000), 0);
+    CU_ASSERT_EQUAL(send_ra(1000, 0), 0);
+}
+
+/* Nobody answers: three, 4 s apart, and no more. */
+void testNDSTATE6_SOLICITS(void)
+{
+    int when[4] = { 0, 0, 0, 0 }, n;
+
+    NEED_IF();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(MiamiBase);
+    n = watch(17 * TICKS_PER_SECOND, 0, when);
+    printf(", at %d, %d and %d tenths of a second\n", when[0], when[1], when[2]);
+    CU_ASSERT_EQUAL_FATAL(n, 3);
+    CU_ASSERT(when[1] - when[0] >= 30 && when[1] - when[0] <= 60);
+    CU_ASSERT(when[2] - when[1] >= 30 && when[2] - when[1] <= 60);
+}
+
+/* A router answers the first: no more. */
+void testNDSTATE6_ANSWERED(void)
+{
+    int when[4], n;
+
+    NEED_IF();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(MiamiBase);
+    n = watch(12 * TICKS_PER_SECOND, 1, when);
+    printf("; the first was answered\n");
+    CU_ASSERT_EQUAL(n, 1);
+    CU_ASSERT_EQUAL(send_ra(0, 0), 0);
 }
 
 int main(int argc, char **argv)
@@ -269,6 +374,7 @@ int main(int argc, char **argv)
         CloseLibrary(SocketBase);
         return 0;
     }
+    MiamiBase = OpenLibrary("miami.library", 0);
     ready = load_config() == 0 && find_if();
 
     if (CU_initialize_registry() != CUE_SUCCESS) {
@@ -278,7 +384,9 @@ int main(int argc, char **argv)
     p = CU_add_suite("NDSTATE6_Suite", init_suite, clean_suite);
     if (p == NULL ||
         !CU_add_test(p, "an interface put back begins with the defaults", testNDSTATE6_DEFAULTS) ||
-        !CU_add_test(p, "an interface with a high number keeps what its router announces", testNDSTATE6_HIGH_INDEX))
+        !CU_add_test(p, "an interface with a high number keeps what its router announces", testNDSTATE6_HIGH_INDEX) ||
+        !CU_add_test(p, "routers are asked for three times", testNDSTATE6_SOLICITS) ||
+        !CU_add_test(p, "and no more once one has answered", testNDSTATE6_ANSWERED))
     {
         CU_cleanup_registry();
         CloseLibrary(SocketBase);
@@ -298,6 +406,8 @@ int main(int argc, char **argv)
         reload();
     }
     FreeVec(saved);
+    if (MiamiBase != NULL)
+        CloseLibrary(MiamiBase);
     CloseLibrary(SocketBase);
     return CU_get_error();
 }
