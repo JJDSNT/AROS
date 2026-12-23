@@ -215,11 +215,11 @@ nd6_sysctl_dad_count(const struct netvar *nv, void *oldp, size_t *oldlenp,
 
 #define ND6_NBRHASH 64			/* a power of two */
 static struct llinfo_nd6 *nd6_nbrhash[ND6_NBRHASH];	/* (ifp, address), chained */
-static int nd6_nbrs_noinfo;		/* entries on interfaces past ND6_MAXIFS */
+static int nd6_nbrs_noinfo;		/* entries on interfaces without a nd_ifinfo */
 
-/* per-interface ND info array, indexed by ifp->if_index */
-#define ND6_MAXIFS 16
-static struct nd_ifinfo nd6_ndi[ND6_MAXIFS];
+/* The interfaces' ND state, found by the interface, not by its number: the
+ * numbers grow with every interface added (net/if.c). */
+static struct nd_ifinfo *nd6_ifinfos;
 
 /* ------------------------------------------------------------------
  * nd6_init - initialise ND6 subsystem.
@@ -227,8 +227,6 @@ static struct nd_ifinfo nd6_ndi[ND6_MAXIFS];
 void
 nd6_init(void)
 {
-    int i;
-
     /* initialise neighbor cache sentinel */
     llinfo_nd6.ln_next = &llinfo_nd6;
     llinfo_nd6.ln_prev = &llinfo_nd6;
@@ -246,17 +244,8 @@ nd6_init(void)
         nd6_held = 0;
     }
 
-    /* initialise per-interface ND info */
-    for(i = 0; i < ND6_MAXIFS; i++) {
-        nd6_ndi[i].basereachable = ND6_REACHABLE_TIME;
-        nd6_ndi[i].reachable    = ND6_REACHABLE_TIME;
-        nd6_ndi[i].retrans      = ND6_RETRANS_TIMER;
-        nd6_ndi[i].chlim        = 64;
-        nd6_ndi[i].flags        = ND6_IFF_PERFORMNUD |
-                                  ND6_IFF_ACCEPT_RTADV |
-                                  ND6_IFF_AUTO_LINKLOCAL;
-        nd6_ndi[i].initialized  = 0;
-    }
+    nd6_ifinfos = NULL;
+    nd6_nbrs_noinfo = 0;
 }
 
 /* ------------------------------------------------------------------
@@ -275,12 +264,17 @@ void
 nd6_deinit(void)
 {
     struct llinfo_nd6 *ln;
+    struct nd_ifinfo *ndi;
     spl_t s = splnet();
 
     while(llinfo_nd6.ln_next != NULL && (ln = llinfo_nd6.ln_next) != &llinfo_nd6)
         nd6_nbr_free(ln);
     bzero((caddr_t)&llinfo_nd6, sizeof(llinfo_nd6));
-    bzero((caddr_t)nd6_ndi, sizeof(nd6_ndi));
+    while((ndi = nd6_ifinfos) != NULL) {
+        nd6_ifinfos = ndi->next;
+        FREE(ndi, M_PCB);
+    }
+    nd6_nbrs_noinfo = 0;
     bzero((caddr_t)&nd6stat, sizeof(nd6stat));
     nd6_maxndopt = 10;
     nd6_maxqueuelen = ND6_MAXQUEUELEN;
@@ -292,41 +286,38 @@ nd6_deinit(void)
 }
 
 /* ------------------------------------------------------------------
- * nd6_ifattach - initialise ND state for a network interface.
+ * nd6_ifattach - make the ND state of a network interface, each time it
+ * comes up: once it has it, nothing is done. Without memory for it the
+ * interface goes on with the defaults: what a router advertises for the
+ * link (times, hop limit, MTU) is not kept (nd6_ifinfo() gives NULL).
  * ------------------------------------------------------------------ */
 void
 nd6_ifattach(struct ifnet *ifp)
 {
+    const struct llinfo_nd6 *ln;
     struct nd_ifinfo *ndi;
 
-    D(bug("[AROSTCP:ND6] %s: ifp=%s%d index=%d\n",
-          __func__, ifp->if_name, ifp->if_unit, ifp->if_index));
-
-    if(ifp->if_index >= ND6_MAXIFS) {
-        D(bug("[AROSTCP:ND6] %s: index %d >= ND6_MAXIFS(%d), skip\n",
-              __func__, ifp->if_index, ND6_MAXIFS));
+    if(nd6_ifinfo(ifp) != NULL)
         return;
-    }
-
-    ndi = &nd6_ndi[ifp->if_index];
-    if(ndi->initialized) {
-        D(bug("[AROSTCP:ND6] %s: already initialized for index %d\n",
-              __func__, ifp->if_index));
+    MALLOC(ndi, struct nd_ifinfo *, sizeof(*ndi), M_PCB, M_NOWAIT);
+    if(ndi == NULL)
         return;
-    }
-
+    bzero(ndi, sizeof(*ndi));
+    ndi->ifp           = ifp;
     ndi->basereachable = ND6_REACHABLE_TIME;
     ndi->reachable     = ND6_REACHABLE_TIME;
     ndi->retrans       = ND6_RETRANS_TIMER;
     ndi->chlim         = 64;
-    ndi->linkmtu       = 0;		/* use ifp->if_mtu */
     ndi->maxmtu        = ifp->if_mtu;
     ndi->flags         = ND6_IFF_PERFORMNUD | ND6_IFF_ACCEPT_RTADV |
                          ND6_IFF_AUTO_LINKLOCAL;
-    ndi->rtr_soliciting  = 0;
-    ndi->rtr_solicit_timer = 0;
-    ndi->recalctm        = 0;
-    ndi->initialized     = 1;
+    /* the neighbours it has already were counted with those of no state */
+    for(ln = llinfo_nd6.ln_next; ln != &llinfo_nd6; ln = ln->ln_next)
+        if(ln->ln_ifp == ifp)
+            ndi->nbrs++;
+    nd6_nbrs_noinfo -= ndi->nbrs;
+    ndi->next = nd6_ifinfos;
+    nd6_ifinfos = ndi;
 
     D(bug("[AROSTCP:ND6] %s: initialized for %s%d (reachable=%d retrans=%d)\n",
           __func__, ifp->if_name, ifp->if_unit,
@@ -336,28 +327,36 @@ nd6_ifattach(struct ifnet *ifp)
 /* ------------------------------------------------------------------
  * nd6_ifdetach - release the per-interface ND state when an interface is
  * removed: its neighbour cache entries (each holds the ifp), the routers
- * and prefixes heard on it, and its nd6_ndi slot, which holds only scalar
- * config; the if_index itself is never reused.
+ * and prefixes heard on it, and its nd_ifinfo.
  * ------------------------------------------------------------------ */
 void
 nd6_ifdetach(struct ifnet *ifp)
 {
+    struct nd_ifinfo **np, *ndi;
+
     nd6_purge_routers(ifp);     /* the routers heard on it and their routes */
     nd6_purge_prefixes(ifp);    /* the prefixes heard on it */
     nd6_purge_neighbors(ifp, 0);    /* last: choosing another router probes */
-    if(ifp->if_index < ND6_MAXIFS)
-        bzero((caddr_t)&nd6_ndi[ifp->if_index], sizeof(nd6_ndi[ifp->if_index]));
+    for(np = &nd6_ifinfos; (ndi = *np) != NULL; np = &ndi->next)
+        if(ndi->ifp == ifp) {
+            *np = ndi->next;
+            FREE(ndi, M_PCB);
+            break;
+        }
 }
 
 /* ------------------------------------------------------------------
- * nd6_ifinfo - return per-interface ND info for ifp.
+ * nd6_ifinfo - return per-interface ND info for ifp; NULL if it has none
+ * (it was never up, or there was no memory): the defaults hold.
  * ------------------------------------------------------------------ */
 struct nd_ifinfo *
-nd6_ifinfo(struct ifnet *ifp)
+nd6_ifinfo(const struct ifnet *ifp)
 {
-    if(ifp->if_index >= ND6_MAXIFS)
-        return NULL;
-    return &nd6_ndi[ifp->if_index];
+    struct nd_ifinfo *ndi;
+
+    for(ndi = nd6_ifinfos; ndi != NULL && ndi->ifp != ifp; ndi = ndi->next)
+        ;
+    return ndi;
 }
 
 /* ------------------------------------------------------------------
@@ -499,7 +498,7 @@ nd6_nbrhashof(const struct ifnet *ifp, const struct in6_addr *addr)
 }
 
 /* The count nd6_maxnbrs bounds for ifp's entries: its own, or for an
- * interface with no nd6_ndi slot (an index past ND6_MAXIFS) one they share. */
+ * interface with no nd_ifinfo one they share. */
 static int *
 nd6_nbrcount(struct ifnet *ifp)
 {
@@ -1110,19 +1109,13 @@ nd6_timer(void *arg)
 
     /* RS retransmission for interfaces still soliciting */
     {
-        struct ifnet *iifp;
         struct nd_ifinfo *ndi;
-        for(iifp = ifnet_list; iifp; iifp = iifp->if_next) {
-            if(iifp->if_index >= ND6_MAXIFS)
-                continue;
-            ndi = &nd6_ndi[iifp->if_index];
-            if(!ndi->initialized)
-                continue;
+        for(ndi = nd6_ifinfos; ndi; ndi = ndi->next) {
             if(ndi->rtr_soliciting > 0 &&
                     ndi->rtr_soliciting < ND6_MAX_RTR_SOLICITATIONS &&
                     ndi->rtr_solicit_timer != 0 &&
                     now >= ndi->rtr_solicit_timer) {
-                nd6_rs_output(iifp);
+                nd6_rs_output(ndi->ifp);
                 ndi->rtr_soliciting++;
                 ndi->rtr_solicit_timer = now +
                                          ND6_RTR_SOLICITATION_INTERVAL;

@@ -103,6 +103,8 @@ void nd6_hold_send(struct llinfo_nd6 *, struct ifnet *, struct sockaddr *);
  * Per-interface ND information (RFC 4861 §6.3.2).
  */
 struct nd_ifinfo {
+	struct nd_ifinfo *next;
+	struct ifnet *ifp;
 	u_int32_t linkmtu;		/* LinkMTU from RA, 0 = if_mtu */
 	u_int32_t maxmtu;		/* max MTU for this interface */
 	u_int32_t basereachable;	/* BaseReachableTime (ms) */
@@ -111,7 +113,6 @@ struct nd_ifinfo {
 	int flags;			/* ND6_IFF_* */
 	int recalctm;			/* RecalcReachable countdown */
 	u_int8_t chlim;			/* CurHopLimit */
-	int initialized;
 	int nbrs;			/* neighbour cache entries on the link */
 	int rtr_soliciting;		/* # RS sent so far */
 	long rtr_solicit_timer;		/* next RS time (seconds) */
@@ -261,7 +262,7 @@ void nd6_dad_flush(void);		/* nd6_nbr.c: no address is probed for */
 void nd6_rtr_flush(void);		/* nd6_rtr.c: routers, their routes, prefixes */
 void nd6_ifattach(struct ifnet *);
 void nd6_ifdetach(struct ifnet *);
-struct nd_ifinfo *nd6_ifinfo(struct ifnet *);
+struct nd_ifinfo *nd6_ifinfo(const struct ifnet *);
 int  nd6_is_addr_neighbor(struct sockaddr_in6 *, struct ifnet *);
 void nd6_option_init(void *, int, union nd_opts *);
 int  nd6_options(union nd_opts *);
