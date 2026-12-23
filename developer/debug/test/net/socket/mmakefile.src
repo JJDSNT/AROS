@@ -74,6 +74,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-rtiflist \
     cunit-net-sblock \
     cunit-net-scope6 \
+    cunit-net-sendmem \
     cunit-net-sendto6 \
     cunit-net-skip \
     cunit-net-slaac6 \
