@@ -353,6 +353,7 @@ int main(int argc, char **argv)
     ready = index_of(ifname, &ifindex) == 0 && get_linklocal(&linklocal) &&
             (sig = AllocSignal(-1)) != -1;
     if (ready) {
+        st_ready_wait6(ifname);
         sigmask = 1UL << sig;
         SocketBaseTags(SBTM_SETVAL(SBTC_SIG_ADDRESS_CHANGE_MASK), sigmask, TAG_END);
     } else

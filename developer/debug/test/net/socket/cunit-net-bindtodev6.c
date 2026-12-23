@@ -322,6 +322,8 @@ int main(int argc, char **argv)
     for (i = 0; i < 2; i++) {
         exists[i] = index_of(ifname[i], &ifindex[i]) == 0;
         have[i] = exists[i] && st_have_family(AF_INET6) && get_linklocal(i, &linklocal[i]);
+        if (have[i])
+            st_ready_wait6(ifname[i]);
     }
     if (st_have_family(AF_INET6) && (!have[0] || !have[1]))
         printf("%s, %s: not both with link-local addresses - skipping what needs them\n",

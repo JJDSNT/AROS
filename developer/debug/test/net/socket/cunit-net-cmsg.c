@@ -472,6 +472,7 @@ void testCMSG_V4_MCAST(void)
         ST_SKIP("no IPv4 address on the interface");
         return;
     }
+    st_ready_wait(ifname, ((struct sockaddr_in *)&ifr.ifr_addr)->sin_addr);
     r = socket(AF_INET, SOCK_DGRAM, 0);     /* on the wildcard address */
     CU_ASSERT_FATAL(r >= 0);
     bzero(&a, sizeof(a));

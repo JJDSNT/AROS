@@ -308,6 +308,8 @@ int main(int argc, char **argv)
                 }
         }
     }
+    if (ready)
+        st_ready_wait6(ifname);
     if (!ready)
         printf("%s: no multicast interface with a link-local address - skipping MCAST6 tests\n", ifname);
     if (s >= 0)

@@ -287,6 +287,8 @@ int main(int argc, char **argv)
         return 0;
     }
     have_ll = setup();
+    if (have_ll)
+        st_ready_wait6(ifname);
     if (!have_ll)
         printf("%s: no link-local address - skipping the SENDTO6 tests that need one\n", ifname);
 

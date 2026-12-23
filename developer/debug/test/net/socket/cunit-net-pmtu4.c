@@ -307,6 +307,7 @@ static int setup(void)
     ((unsigned char *)&neighbour)[3] = 1;
     if (gw.s_addr == ours.s_addr || neighbour.s_addr == ours.s_addr)
         return 0;
+    st_ready_wait(ifname, ours);
     bpf = bpf_open(0);
     if (bpf < 0)
         return 0;

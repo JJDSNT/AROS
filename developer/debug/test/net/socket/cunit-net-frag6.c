@@ -279,6 +279,8 @@ int main(int argc, char **argv)
         return 0;
     }
     ready = setup();
+    if (ready)
+        st_ready_wait6(ifname);
     if (!ready)
         printf("%s: no multicast interface with an MTU below %d - skipping FRAG6 tests\n", ifname, 40 + 8 + BIG);
 

@@ -234,6 +234,8 @@ int main(int argc, char **argv)
         return 0;
     }
     ready = index_of(ifname, &ifindex) == 0 && find_linklocal(&linklocal);
+    if (ready)
+        st_ready_wait6(ifname);
     if (!ready)
         printf("%s: no interface with a link-local address - skipping ICMP6ERR tests\n", ifname);
 

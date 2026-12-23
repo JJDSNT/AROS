@@ -234,6 +234,8 @@ int main(int argc, char **argv)
         return 0;
     }
     have_if = setup();
+    if (have_if)
+        st_ready_wait6(ifname);
     if (!have_if)
         printf("%s: no interface with a link-local address - skipping its UNREACH6 tests\n", ifname);
 

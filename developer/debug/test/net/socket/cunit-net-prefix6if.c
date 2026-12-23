@@ -332,6 +332,8 @@ int main(int argc, char **argv)
     for (i = 0; i < 2; i++)
         if (index_of(ifname[i], &ifindex[i]) != 0 || !get_linklocal(i, &linklocal[i]))
             ready = 0;
+    for (i = 0; i < 2 && ready; i++)
+        st_ready_wait6(ifname[i]);
     if (!ready)
         printf("%s, %s: not two interfaces with link-local addresses - skipping PREFIX6IF tests\n",
                ifname[0], ifname[1]);
