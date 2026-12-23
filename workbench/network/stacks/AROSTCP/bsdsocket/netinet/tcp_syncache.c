@@ -614,13 +614,6 @@ syncache_socket(struct syncache *sc, struct socket *lso, tcp_ahdr_t *th)
 
     tp = intotcpcb(inp);
 
-    /* tcp_output() requires a header template, or it panics on first send. */
-    tp->t_template = tcp_template(tp);
-    if (tp->t_template == 0) {
-        (void) tcp_drop(tp, ENOBUFS);	/* frees the socket */
-        return (NULL);
-    }
-
     tp->t_state = TCPS_ESTABLISHED;
     tp->iss = sc->sc_iss;
     tp->irs = sc->sc_irs;

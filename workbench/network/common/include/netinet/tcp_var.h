@@ -165,7 +165,6 @@ struct tcpcb {
 #define TF_TLP		0x0800		/* a loss probe is out, up to t_tlp_end */
 #define TF_UNDO		0x1000		/* the last recovery may prove needless (D-SACKs) */
 
-	struct	tcphdr *t_template;	/* skeletal TCP header for transmit */
 	struct	inpcb *t_inpcb;		/* back pointer to internet pcb */
 /*
  * The following fields are used as in the protocol specification.
@@ -655,6 +654,7 @@ int	 tcp_output __P((struct tcpcb *));
 void	 tcp_pulloutofband __P((struct socket *,
 	    struct tcphdr *, struct mbuf *));
 void	 tcp_quench __P((struct inpcb *, int));
+void	 tcp_fillheader __P((const struct inpcb *, tcp_ahdr_t *));
 int	 tcp_reass __P((struct tcpcb *, struct tcphdr *, int, struct mbuf *));
 void	 tcp_reass_flush __P((struct tcpcb *));
 void	 tcp_respond __P((struct tcpcb *, const struct inetfamily *,
@@ -662,8 +662,6 @@ void	 tcp_respond __P((struct tcpcb *, const struct inetfamily *,
 	    tcp_seq, tcp_seq, int));
 void	 tcp_setpersist __P((struct tcpcb *));
 void	 tcp_slowtimo __P((void));
-struct tcphdr *
-	 tcp_template __P((struct tcpcb *));
 struct tcpcb *
 	 tcp_timers __P((struct tcpcb *, int));
 struct tcpiphdr;	/* only tcp_debug.c still has one */

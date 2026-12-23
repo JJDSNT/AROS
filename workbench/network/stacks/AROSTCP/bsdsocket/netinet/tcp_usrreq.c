@@ -249,7 +249,6 @@ struct mbuf *m, *nam, *control;
 
         /*
          * Initiate connection to peer.
-         * Create a template for use in transmissions on this connection.
          * Enter SYN_SENT state, and mark socket as connecting.
          * Start keep-alive timer, and seed output sequence space.
          * Send initial segment on connection.
@@ -469,12 +468,6 @@ struct mbuf *nam;
     error = inpcb_connect(inp, nam, tcp_connreuse);
     if(error)
         return error;
-
-    tp->t_template = tcp_template(tp);
-    if(tp->t_template == 0) {
-        inpcb_disconnect(inp);
-        return ENOBUFS;
-    }
 
     /* Compute window scaling to request.  */
     tp->request_r_scale = tcp_rscale(so);
