@@ -62,6 +62,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-protocols \
     cunit-net-raw6 \
     cunit-net-rdnss \
+    cunit-net-reass6 \
     cunit-net-redirect6 \
     cunit-net-resolver \
     cunit-net-resolvermod \
