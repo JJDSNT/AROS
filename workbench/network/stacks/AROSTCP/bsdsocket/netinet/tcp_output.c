@@ -628,10 +628,7 @@ skip_sack:
     }
     m->m_pkthdr.rcvif = (struct ifnet *)0;
     th = mtod(m, tcp_ahdr_t *);
-    if(tp->t_template == 0)
-        panic("tcp_output");
-    /* (the template is at the start of an mbuf of its own: aligned too) */
-    *th = *(const tcp_ahdr_t *)tp->t_template;
+    tcp_fillheader(inp, th);
 
     /*
      * Fill in fields, remembering maximum advertised

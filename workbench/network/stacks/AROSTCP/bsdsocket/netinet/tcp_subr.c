@@ -580,45 +580,33 @@ tcp_deinit()
 }
 
 /*
- * Create template to be used to send tcp packets on a connection.
- * Call after host entry created, allocates an mbuf and fills
- * in a skeletal tcp header, minimizing the amount of work
- * necessary when the connection is used. The addresses are the PCB's and
- * go into the network header when a segment is sent (inf_output).
+ * The header of a segment of inp's connection, as far as the PCB says: the
+ * ports. The rest is 0, for the caller to fill in; the addresses go into the
+ * network header when the segment is sent (inf_output). As FreeBSD's
+ * tcpip_fillheaders(): it is made for each segment. A template kept with the
+ * connection took an mbuf of the pool for as long as the PCB was there,
+ * TIME_WAIT included.
  */
-struct tcphdr *
-tcp_template(tp)
-struct tcpcb *tp;
+void
+tcp_fillheader(const struct inpcb *inp, tcp_ahdr_t *th)
 {
-    register struct inpcb *inp = tp->t_inpcb;
-    register tcp_ahdr_t *n;      /* in an mbuf: even-aligned */
-
-    if((n = (tcp_ahdr_t *)tp->t_template) == 0) {
-        register struct mbuf *m;
-        m = m_get(M_DONTWAIT, MT_HEADER);
-        if(m == NULL)
-            return (0);
-        m->m_len = sizeof(struct tcphdr);
-        n = mtod(m, tcp_ahdr_t *);
-    }
-    n->th_sport = inp->inp_lport;
-    n->th_dport = inp->inp_fport;
-    n->th_seq = 0;
-    n->th_ack = 0;
-    n->th_x2 = 0;
-    n->th_off = 5;
-    n->th_flags = 0;
-    n->th_win = 0;
-    n->th_sum = 0;
-    n->th_urp = 0;
-    return ((struct tcphdr *)n);
+    th->th_sport = inp->inp_lport;
+    th->th_dport = inp->inp_fport;
+    th->th_seq = 0;
+    th->th_ack = 0;
+    th->th_x2 = 0;
+    th->th_off = sizeof(struct tcphdr) >> 2;
+    th->th_flags = 0;
+    th->th_win = 0;
+    th->th_sum = 0;
+    th->th_urp = 0;
 }
 
 /*
  * Send a single message to the TCP at address faddr, from laddr
  * (addresses of family inf). If m == 0, then we make a copy of the
  * tcphdr at th and send it as it is: this is used to force keep alive
- * messages out using the TCP template for a connection tp->t_template.
+ * messages out, with the connection's header (tcp_fillheader()).
  * Else m is a segment received, th its TCP header in it and laddr/faddr
  * its destination and source: we send a message with the given flags back
  * to the TCP which originated it (its ports swapped), and discard the mbuf
@@ -910,8 +898,6 @@ register struct tcpcb *tp;
         syncache_purge(so);
     tcp_reass_flush(tp);            /* the reassembly queue, if any */
     tcp_rack_detach(tp);                /* RACK's map, if any */
-    if(tp->t_template)
-        (void) m_free(dtom(tp->t_template));
     tcp_autobuf_release(tp);
     bsd_free(tp, M_PCB);
     inp->inp_ppcb = 0;

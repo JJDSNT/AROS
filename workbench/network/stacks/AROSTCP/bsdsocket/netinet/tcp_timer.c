@@ -330,6 +330,7 @@ register struct tcpcb *tp;
 int timer;
 {
     register int rexmt;
+    tcp_ahdr_t th;              /* a keepalive probe's */
 
     switch(timer) {
 
@@ -502,17 +503,18 @@ int timer;
              * correspondent TCP to respond.
              */
             tcpstat.tcps_keepprobe++;
+            tcp_fillheader(tp->t_inpcb, &th);
 #ifdef TCP_COMPAT_42
             /*
              * The keepalive packet must have nonzero length
              * to get a 4.2 host to respond.
              */
             tcp_respond(tp, tp->t_inpcb->inp_family, &tp->t_inpcb->inp_la,
-                        &tp->t_inpcb->inp_fa, tp->t_template,
+                        &tp->t_inpcb->inp_fa, &th,
                         (struct mbuf *)NULL, tp->rcv_nxt - 1, tp->snd_una - 1, 0);
 #else
             tcp_respond(tp, tp->t_inpcb->inp_family, &tp->t_inpcb->inp_la,
-                        &tp->t_inpcb->inp_fa, tp->t_template,
+                        &tp->t_inpcb->inp_fa, &th,
                         (struct mbuf *)NULL, tp->rcv_nxt, tp->snd_una - 1, 0);
 #endif
             tp->t_timer[TCPT_KEEP] = TP_KEEPINTVL(tp);
