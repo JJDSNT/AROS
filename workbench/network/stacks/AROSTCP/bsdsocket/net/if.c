@@ -831,12 +831,12 @@ caddr_t data;
  * Here we do the same as SIOCSIFFLAGS processing code from net/if.c
  */
 
-void ifupdown(struct ifnet *ifp, int up)
+void ifupdown(struct ifnet *ifp, int down)
 {
     struct ifreq ifr;
     spl_t s = splimp();     /* as in SIOCSIFFLAGS */
 
-    if(up) {
+    if(down) {
         ifr.ifr_flags = ifp->if_flags & ~IFF_UP;
         if(ifp->if_flags & IFF_UP)
             if_down(ifp);

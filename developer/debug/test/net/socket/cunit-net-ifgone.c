@@ -223,6 +223,22 @@ void testIFGONE_NAMES(void)
     CU_ASSERT_EQUAL(if_nametoindex(""), 0);
 }
 
+/* MiamiOnOffline(name, TRUE) is online, FALSE offline, also when it is so already. */
+void testIFGONE_ONOFF(void)
+{
+    static const int set[] = { 0, 0, 1, 1, 0, 1 };
+    int i;
+
+    NEED_CONFIG();
+    CU_ASSERT_EQUAL_FATAL(configure("sit8"), 0);
+    CU_ASSERT(MiamiIsOnline("sit8") != 0);
+    for (i = 0; i < 6; i++) {
+        MiamiOnOffline("sit8", set[i]);
+        CU_ASSERT_EQUAL(MiamiIsOnline("sit8") != 0, set[i]);
+    }
+    CU_ASSERT_EQUAL(configure(NULL), 0);
+}
+
 /* Tasks that look names up until told to stop. */
 static volatile char shared[IFNAMSIZ];
 static volatile int stop, running, lookups, badindex;
@@ -370,6 +386,7 @@ int main(int argc, char **argv)
     if (p == NULL ||
         !CU_add_test(p, "a removed interface's hook", testIFGONE_HOOK) ||
         !CU_add_test(p, "a removed interface's name and index", testIFGONE_NAMES) ||
+        !CU_add_test(p, "online and offline", testIFGONE_ONOFF) ||
         !CU_add_test(p, "a name several tasks look up", testIFGONE_SHARED) ||
         !CU_add_test(p, "lookups while interfaces come and go", testIFGONE_RELOADS) ||
         !CU_add_test(p, "no name", testIFGONE_NONAME))

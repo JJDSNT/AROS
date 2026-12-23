@@ -36,7 +36,7 @@ int ifioctl(struct socket * so,
             long cmd,
             caddr_t data);
 
-void ifupdown(struct ifnet *ifp, int up);
+void ifupdown(struct ifnet *ifp, int down);
 
 int ifconf(int cmd,
            caddr_t data);

@@ -467,7 +467,7 @@ AROS_LH2(void, MiamiOnOffline,
     api_lock();
     ifp = ifunit(name);
     if(ifp)
-        ifupdown(ifp, online);
+        ifupdown(ifp, !online);
     api_unlock();
 
     AROS_LIBFUNC_EXIT
