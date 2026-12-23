@@ -326,6 +326,8 @@ int main(int argc, char **argv)
     }
     MiamiBase = OpenLibrary("miami.library", 0);
     ready = index_of(ifname, &ifindex) == 0 && get_linklocal(&linklocal);
+    if (ready)
+        st_ready_wait6(ifname);
     if (!ready)
         printf("%s: no interface with a link-local address - skipping RDNSS tests\n", ifname);
     else if (dns_other_server()) {

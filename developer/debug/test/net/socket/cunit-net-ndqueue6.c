@@ -304,7 +304,10 @@ static int setup(void)
     if (ok && (IoctlSocket(s, SIOCGIFMTU, (char *)&ifr) != 0 || ifr.ifr_mtu >= 40 + 8 + BIG))
         ok = 0;
     CloseSocket(s);
-    return ok && find_linklocal() && bpf_start() == 0;
+    if (!ok || !find_linklocal())
+        return 0;
+    st_ready_wait6(ifname);
+    return bpf_start() == 0;
 }
 
 int main(int argc, char **argv)

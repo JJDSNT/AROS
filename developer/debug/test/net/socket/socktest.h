@@ -9,6 +9,7 @@
 #define NET_SOCKTEST_H
 
 #include <proto/exec.h>
+#include <proto/dos.h>
 #include <proto/socket.h>
 
 #include <sys/types.h>
@@ -18,6 +19,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <net/if.h>
+#include <netinet/in_var.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -176,6 +178,111 @@ static int sock_wait(int fd, int forwrite, int secs)
     if (forwrite)
         return WaitSelect(fd + 1, NULL, &fs, NULL, &tv, NULL);
     return WaitSelect(fd + 1, &fs, NULL, NULL, &tv, NULL);
+}
+
+/*
+ * Wait, up to 10 s, until the address a of the interface name is no longer
+ * tentative (being probed, RFC 5227): right after the stack starts nothing is
+ * sent from it, and no error says so. 1 if it is ready - or the stack does
+ * not say (SIOCGIFAFLAG_IN refused) - 0 if it is still tentative or came
+ * out duplicated.
+ */
+static int st_ready_wait(const char *name, struct in_addr a)
+{
+    struct ifreq ifr;
+    struct sockaddr_in *sin = (struct sockaddr_in *)&ifr.ifr_addr;
+    int tick, flags = 0;
+
+    if (a.s_addr == INADDR_ANY)
+        return 1;
+    for (tick = 0; tick < 100; tick++) {
+        int s = socket(AF_INET, SOCK_DGRAM, 0), r;
+
+        if (s < 0)
+            return 1;
+        bzero(&ifr, sizeof(ifr));
+        snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", name);
+        sin->sin_len = sizeof(*sin);
+        sin->sin_family = AF_INET;
+        sin->sin_addr = a;
+        r = IoctlSocket(s, SIOCGIFAFLAG_IN, (char *)&ifr);
+        CloseSocket(s);
+        if (r != 0)
+            return 1;
+        flags = ifr.ifr_addrflags;
+        if (!(flags & (IN_IFF_TENTATIVE | IN_IFF_DUPLICATED))) {
+            if (tick > 0)
+                printf("%s: %s was tentative, ready after %d ms\n", name, inet_ntoa(a), tick * 100);
+            return 1;
+        }
+        if (flags & IN_IFF_DUPLICATED)
+            break;
+        Delay(TICKS_PER_SECOND / 10);
+    }
+    printf("%s: %s is %s - the tests that send from it may fail\n", name, inet_ntoa(a),
+           (flags & IN_IFF_DUPLICATED) ? "duplicated" : "still tentative after 10 s");
+    return 0;
+}
+
+/*
+ * Wait, up to 10 s, until the interface name has a link-local address that
+ * is no longer tentative (duplicate address detection, RFC 4862). 1 if it
+ * has one - or the stack does not say (SIOCGIFAFLAG_IN6 refused) - 0 if it
+ * has none ready, which is said.
+ */
+static int st_ready_wait6(const char *name)
+{
+    int tick, flags = -1;
+    struct in6_addr ll;
+
+    for (tick = 0; tick < 100; tick++) {
+        struct in6_ifreq req[16];
+        struct in6_ifconf ifc;
+        int s = socket(AF_INET6, SOCK_DGRAM, 0), found = 0;
+
+        if (s < 0)
+            return 1;
+        bzero(req, sizeof(req));
+        bzero(&ifc, sizeof(ifc));
+        ifc.ifc6_len = sizeof(req);
+        ifc.ifc6_req = req;
+        if (IoctlSocket(s, SIOCGLIFADDR, (char *)&ifc) == 0) {
+            int k, n = ifc.ifc6_len / sizeof(req[0]);
+
+            for (k = 0; k < n && !found; k++)
+                if (strcmp(req[k].ifr_name, name) == 0 &&
+                        IN6_IS_ADDR_LINKLOCAL(&req[k].ifr_ifru.ifru_addr.sin6_addr)) {
+                    ll = req[k].ifr_ifru.ifru_addr.sin6_addr;
+                    found = 1;
+                }
+        }
+        if (found) {
+            struct in6_ifreq ifr;
+
+            bzero(&ifr, sizeof(ifr));
+            snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", name);
+            ifr.ifr_ifru.ifru_addr.sin6_len = sizeof(struct sockaddr_in6);
+            ifr.ifr_ifru.ifru_addr.sin6_family = AF_INET6;
+            ifr.ifr_ifru.ifru_addr.sin6_addr = ll;
+            if (IoctlSocket(s, SIOCGIFAFLAG_IN6, (char *)&ifr) != 0) {
+                CloseSocket(s);
+                return 1;
+            }
+            flags = ifr.ifr_ifru.ifru_flags6;
+        }
+        CloseSocket(s);
+        if (found && !(flags & (IN6_IFF_TENTATIVE | IN6_IFF_DUPLICATED))) {
+            if (tick > 0)
+                printf("%s: link-local address ready after %d ms\n", name, tick * 100);
+            return 1;
+        }
+        Delay(TICKS_PER_SECOND / 10);
+    }
+    printf("%s: %s - the tests that send from it may fail\n", name,
+           flags < 0 ? "no link-local address after 10 s" :
+           (flags & IN6_IFF_DUPLICATED) ? "link-local address duplicated" :
+           "link-local address still tentative after 10 s");
+    return 0;
 }
 
 /* Fill a loopback sockaddr for the given family.  Returns the address len. */

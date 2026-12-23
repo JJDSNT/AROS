@@ -220,6 +220,7 @@ static int setup(void)
     ((unsigned char *)&nobody)[3] = 254;
     if (peer.s_addr == ours.s_addr || nobody.s_addr == ours.s_addr)
         return 0;
+    st_ready_wait(ifname, ours);
     return bpf_start() == 0;
 }
 

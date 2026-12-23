@@ -585,6 +585,8 @@ static void setup(void)
             ((unsigned char *)&neighbour)[3] = 1;
             ready4 = ours.s_addr != 0 && gw4.s_addr != ours.s_addr &&
                      neighbour.s_addr != ours.s_addr;
+            if (ready4)
+                st_ready_wait(ifname, ours);
         }
         CloseSocket(s);
     }

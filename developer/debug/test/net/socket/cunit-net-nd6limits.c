@@ -150,6 +150,8 @@ int main(int argc, char **argv)
             ifindex = ifr.ifr_index;
         if (s >= 0)
             CloseSocket(s);
+        if (ifindex != 0)
+            st_ready_wait6(ifname);
     }
     if (CU_initialize_registry() != CUE_SUCCESS) {
         CloseLibrary(SocketBase);

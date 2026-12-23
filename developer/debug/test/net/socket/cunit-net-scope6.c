@@ -302,6 +302,8 @@ int main(int argc, char **argv)
         return 0;
     }
     ready = setup();
+    if (ready)
+        st_ready_wait6(ifname);
     if (!ready)
         printf("%s: no link-local address - skipping the SCOPE6 tests that need one\n", ifname);
 

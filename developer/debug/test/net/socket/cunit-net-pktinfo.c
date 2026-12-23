@@ -183,47 +183,6 @@ static struct in_addr ifaddr_of(const char *name)
     return a;
 }
 
-/*
- * Wait, up to 10 s, until the address a of the interface name is no longer
- * tentative (being probed, RFC 5227). 1 if it is ready - or the stack does
- * not say (SIOCGIFAFLAG_IN refused) - 0 if it is still tentative or came
- * out duplicated.
- */
-static int ready_wait(const char *name, struct in_addr a)
-{
-    struct ifreq ifr;
-    struct sockaddr_in *sin = (struct sockaddr_in *)&ifr.ifr_addr;
-    int tick, flags = 0;
-
-    if (a.s_addr == INADDR_ANY)
-        return 1;
-    for (tick = 0; tick < 100; tick++) {
-        int s = socket(AF_INET, SOCK_DGRAM, 0), r;
-
-        if (s < 0)
-            return 1;
-        bzero(&ifr, sizeof(ifr));
-        snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", name);
-        sin_set(sin, a, 0);
-        r = IoctlSocket(s, SIOCGIFAFLAG_IN, (char *)&ifr);
-        CloseSocket(s);
-        if (r != 0)
-            return 1;
-        flags = ifr.ifr_addrflags;
-        if (!(flags & (IN_IFF_TENTATIVE | IN_IFF_DUPLICATED))) {
-            if (tick > 0)
-                printf("%s: %s was tentative, ready after %d ms\n", name, inet_ntoa(a), tick * 100);
-            return 1;
-        }
-        if (flags & IN_IFF_DUPLICATED)
-            break;
-        Delay(TICKS_PER_SECOND / 10);
-    }
-    printf("%s: %s is %s - the tests that send from it may fail\n", name, inet_ntoa(a),
-           (flags & IN_IFF_DUPLICATED) ? "duplicated" : "still tentative after 10 s");
-    return 0;
-}
-
 /* Join (1) or leave GROUP on the interface whose address is a. */
 static int group(int s, int join, struct in_addr a)
 {
@@ -566,8 +525,8 @@ int main(int argc, char **argv)
     ifindex = index_of(ifname);
     ifaddr2 = ifaddr_of(other);
     ifindex2 = index_of(other);
-    ready_wait(ifname, ifaddr);
-    ready_wait(other, ifaddr2);
+    st_ready_wait(ifname, ifaddr);
+    st_ready_wait(other, ifaddr2);
     if (CU_initialize_registry() != CUE_SUCCESS) {
         CloseLibrary(SocketBase);
         return CU_get_error();

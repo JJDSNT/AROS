@@ -476,6 +476,10 @@ int main(int argc, char **argv)
         return 0;
     }
     ready = setup();
+    if (ready)
+        st_ready_wait6(ifname);
+    if (ready && ifindex2 != 0)
+        st_ready_wait6(strcmp(ifname, "eth1") ? "eth1" : "eth0");
     if (!ready)
         printf("%s: no interface with a link-local address - skipping PMTU6 tests\n", ifname);
 

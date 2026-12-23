@@ -281,7 +281,7 @@ static int setup(void)
     if (ok)
         ifindex = ifr.ifr_index;
     CloseSocket(s);
-    return ok && find_linklocal() && find_peer() && bpf_start() == 0;
+    return ok && find_linklocal() && st_ready_wait6(ifname) && find_peer() && bpf_start() == 0;
 }
 
 int main(int argc, char **argv)
