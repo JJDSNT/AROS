@@ -281,6 +281,41 @@ icmp6_notify_error(struct mbuf *m, int off, int cmd)
         (*pr->pr_ctlinput)(cmd, (struct sockaddr *)&sa6, &ip6cp);
 }
 
+/*
+ * A Neighbor Discovery message for its handler: a copy of the packet with
+ * all of its len bytes in one mbuf. The handlers walk the options to the
+ * end of the message, and what a link delivers is a chain whose first mbuf
+ * has some 200 bytes: the options beyond were not seen, or read from what
+ * lies behind the mbuf. m_pullup() does not make more than MHLEN
+ * contiguous. A message larger than a cluster is not taken; it would have
+ * to come in fragments, which are not allowed (RFC 6980), or over a link
+ * with a larger MTU.
+ */
+static struct mbuf *
+icmp6_ndcopy(struct mbuf *m, int len)
+{
+    struct mbuf *n;
+
+    if(m->m_len >= len)
+        return (m_copym(m, 0, M_COPYALL, M_DONTWAIT));
+    if(len > MCLBYTES)
+        return (NULL);
+    MGETHDR(n, M_DONTWAIT, MT_DATA);
+    if(n == NULL)
+        return (NULL);
+    M_COPY_PKTHDR(n, m);
+    if(len > MHLEN) {
+        MCLGET(n, M_DONTWAIT);
+        if((n->m_flags & M_EXT) == 0) {
+            m_freem(n);
+            return (NULL);
+        }
+    }
+    m_copydata(m, 0, len, mtod(n, caddr_t));
+    n->m_len = n->m_pkthdr.len = len;
+    return (n);
+}
+
 /* ------------------------------------------------------------------
  * icmp6_input - process an inbound ICMPv6 message.
  *
@@ -338,27 +373,27 @@ icmp6_input(void *args, ...)
 
     /* ----- Neighbor Discovery (delegated to nd6.c) ----- */
     case ND_NEIGHBOR_SOLICIT:
-        if((n = m_copym(m, 0, M_COPYALL, M_DONTWAIT)) != NULL)
+        if((n = icmp6_ndcopy(m, off + icmp6len)) != NULL)
             nd6_ns_input(n, off, icmp6len);
         break;
 
     case ND_NEIGHBOR_ADVERT:
-        if((n = m_copym(m, 0, M_COPYALL, M_DONTWAIT)) != NULL)
+        if((n = icmp6_ndcopy(m, off + icmp6len)) != NULL)
             nd6_na_input(n, off, icmp6len);
         break;
 
     case ND_ROUTER_SOLICIT:
-        if((n = m_copym(m, 0, M_COPYALL, M_DONTWAIT)) != NULL)
+        if((n = icmp6_ndcopy(m, off + icmp6len)) != NULL)
             nd6_rs_input(n, off, icmp6len);
         break;
 
     case ND_ROUTER_ADVERT:
-        if((n = m_copym(m, 0, M_COPYALL, M_DONTWAIT)) != NULL)
+        if((n = icmp6_ndcopy(m, off + icmp6len)) != NULL)
             nd6_ra_input(n, off, icmp6len);
         break;
 
     case ND_REDIRECT:
-        if((n = m_copym(m, 0, M_COPYALL, M_DONTWAIT)) != NULL)
+        if((n = icmp6_ndcopy(m, off + icmp6len)) != NULL)
             nd6_redirect_input(n, off, icmp6len);
         break;
 

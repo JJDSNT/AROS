@@ -10,6 +10,11 @@
     destination through its target (section 8.3) - unless the destination
     has a host route set by hand, which stays as it is (as in FreeBSD).
 
+    And for the options of these messages where they are long: a router puts
+    the packet it redirects into the Redirect, and what comes after some 200
+    bytes is in another mbuf. Options there count, in a Redirect, a Router
+    Advertisement and a Neighbor Solicitation.
+
     As cunit-net-rio6, the test sends the Router Advertisements and the
     Redirects itself, from a raw ICMPv6 socket with hop limit 255 to the
     interface's own link-local address (router 1); a second link-local
@@ -48,7 +53,7 @@ static int ready;
 static const char *const dests[] = {
     "2001:db8:4d54:60::1", "2001:db8:4d54:60::2", "2001:db8:4d54:60::3",
     "2001:db8:4d54:60::4", "2001:db8:4d54:60::5", "2001:db8:4d54:60::6",
-    "2001:db8:4d54:60::7",
+    "2001:db8:4d54:60::7", "2001:db8:4d54:60::8", "2001:db8:4d54:62::1",
 };
 static const u_char none[1];     /* no options */
 
@@ -64,7 +69,7 @@ static const u_char none[1];     /* no options */
 static int send_ra(const struct in6_addr *src, u_int16_t lifetime, int prf,
     const u_char *opts, int optlen)
 {
-    u_char pkt[256];
+    u_char pkt[1300];
     struct nd_router_advert *ra = (struct nd_router_advert *)pkt;
     struct sockaddr_in6 a;
     int s, hops = 255, n;
@@ -102,7 +107,7 @@ static int send_ra(const struct in6_addr *src, u_int16_t lifetime, int prf,
 static int send_redirect(const struct in6_addr *src, int code, const char *dst,
     const char *target, const u_char *opts, int optlen)
 {
-    u_char pkt[128];
+    u_char pkt[1300];
     struct nd_redirect *rd = (struct nd_redirect *)pkt;
     struct sockaddr_in6 a;
     int s, hops = 255, n;
@@ -349,6 +354,94 @@ void testREDIRECT6_STATIC_HOST(void)
     CU_ASSERT(via(dests[6], &r1));
 }
 
+/* The packet redirected comes along, as routers send it (RFC 4861 section
+ * 8.2), and the target's link-layer address after it. */
+void testREDIRECT6_WITH_PACKET(void)
+{
+    static u_char opt[1008 + 8] = { ND_OPT_REDIRECTED_HEADER, 1008 / 8 };
+
+    NEED_IF();
+    opt[1008] = ND_OPT_TARGET_LINKADDR;
+    opt[1009] = 1;
+    CU_ASSERT_FATAL(via(dests[7], &r1));
+    CU_ASSERT_EQUAL(send_redirect(&r1, 0, dests[7], T1, opt, sizeof(opt)), 0);
+    CU_ASSERT(via_str(dests[7], T1));
+}
+
+/* n options of 40 bytes that nobody knows, which are to be skipped */
+static int filler(u_char *opt, int n)
+{
+    int i;
+
+    bzero(opt, n * 40);
+    for (i = 0; i < n; i++) {
+        opt[i * 40] = 253;              /* for experiments (RFC 4727) */
+        opt[i * 40 + 1] = 5;
+    }
+    return n * 40;
+}
+
+/* A route in the last option of a Router Advertisement. */
+void testREDIRECT6_RA_LONG(void)
+{
+    static u_char opt[1000 + 8 + sizeof(struct in6_addr)];  /* half the address is sent */
+    int n;
+
+    NEED_IF();
+    for (n = 5; n <= 25; n += 20) {
+        int at = filler(opt, n);
+
+        opt[at] = ND_OPT_ROUTE_INFO;
+        opt[at + 1] = 2;
+        opt[at + 2] = 64;
+        opt[at + 3] = PRF_HIGH;
+        opt[at + 7] = n == 5 ? 100 : 0;         /* lifetime: there, then gone */
+        inet_pton(AF_INET6, "2001:db8:4d54:62::", &opt[at + 8]);
+        CU_ASSERT(via(dests[8], n == 5 ? &r1 : &r2));
+        CU_ASSERT_EQUAL(send_ra(&r2, 600, PRF_LOW, opt, at + 16), 0);
+        CU_ASSERT(via(dests[8], n == 5 ? &r2 : &r1));
+    }
+}
+
+/* Solicitations for our address: each is answered, though the last option is
+ * far from the header. */
+void testREDIRECT6_NS_LONG(void)
+{
+    static u_char pkt[sizeof(struct nd_neighbor_solicit) + 200 + 8];
+    struct nd_neighbor_solicit *ns = (struct nd_neighbor_solicit *)pkt;
+    struct sockaddr_in6 a;
+    u_char got[1300];
+    int s, hops = 255, i, answers = 0, at = sizeof(*ns);
+
+    NEED_IF();
+    ns->nd_ns_type = ND_NEIGHBOR_SOLICIT;
+    ns->nd_ns_target = r1;
+    at += filler(pkt + at, 5);
+    pkt[at] = 253;
+    pkt[at + 1] = 1;
+    s = socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
+    CU_ASSERT_FATAL(s >= 0);
+    bzero(&a, sizeof(a));
+    a.sin6_len = sizeof(a);
+    a.sin6_family = AF_INET6;
+    a.sin6_addr = r1;
+    a.sin6_scope_id = ifindex;
+    CU_ASSERT_EQUAL(bind(s, (struct sockaddr *)&a, sizeof(a)), 0);
+    CU_ASSERT_EQUAL(setsockopt(s, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &hops, sizeof(hops)), 0);
+    for (i = 0; i < 10; i++) {
+        CU_ASSERT_EQUAL(sendto(s, (char *)pkt, sizeof(pkt), 0, (struct sockaddr *)&a, sizeof(a)),
+                        (int)sizeof(pkt));
+        while (sock_wait(s, 0, 1) > 0 && recv(s, (char *)got, sizeof(got), 0) > 0)
+            if (got[0] == ND_NEIGHBOR_ADVERT) {
+                answers++;
+                break;
+            }
+    }
+    CloseSocket(s);
+    printf("\n    %d of 10 solicitations answered\n", answers);
+    CU_ASSERT_EQUAL(answers, 10);
+}
+
 /* -------------------------------------------------------------------- setup */
 
 static int setup(void)
@@ -458,7 +551,10 @@ int main(int argc, char **argv)
         !CU_add_test(p, "nor with a code other than 0", testREDIRECT6_CODE) ||
         !CU_add_test(p, "nor with an option of length 0", testREDIRECT6_BAD_OPTION) ||
         !CU_add_test(p, "nor with a global target not the destination", testREDIRECT6_GLOBAL_TARGET) ||
-        !CU_add_test(p, "nor over a host route set by hand", testREDIRECT6_STATIC_HOST))
+        !CU_add_test(p, "nor over a host route set by hand", testREDIRECT6_STATIC_HOST) ||
+        !CU_add_test(p, "with the packet redirected in it", testREDIRECT6_WITH_PACKET) ||
+        !CU_add_test(p, "an advertisement with long options", testREDIRECT6_RA_LONG) ||
+        !CU_add_test(p, "a solicitation with long options", testREDIRECT6_NS_LONG))
     {
         CU_cleanup_registry();
         teardown();
