@@ -38,6 +38,14 @@
                         miami.library
         EOPNOTSUPP      the stack is too old to give the list
         ENOMEM          there is not enough memory
+        ENOTSUP         the program's freeifaddrs() is not this library's
+
+    NOTES
+        Both functions are weak: a program that has its own pair, or gets one
+        from another library, uses that. It has to be the pair. If the link
+        took only freeifaddrs() from elsewhere, that one would be given memory
+        it knows nothing of; getifaddrs() then fails with ENOTSUP and
+        allocates nothing.
 
 ******************************************************************************/
 
@@ -61,7 +69,8 @@
  * wherever this library stands in the link. */
 int getifaddrs(struct ifaddrs **ifap) __attribute__((weak));
 int __net_getifaddrs(struct ifaddrs **ifap);    /* this library's, for the library */
-void freeifaddrs(struct ifaddrs *ifa) __attribute__((weak));
+void __net_freeifaddrs(struct ifaddrs *ifa);    /* never another's */
+void freeifaddrs(struct ifaddrs *ifa) __attribute__((weak, alias("__net_freeifaddrs")));
 
 #define TRIES   5       /* while the list grows between its size and itself */
 
@@ -228,10 +237,16 @@ int __net_getifaddrs(struct ifaddrs **ifap)
 
 int getifaddrs(struct ifaddrs **ifap)
 {
+    /* another provider's would be given our block */
+    if (freeifaddrs != __net_freeifaddrs) {
+        *ifap = NULL;
+        errno = ENOTSUP;
+        return -1;
+    }
     return __net_getifaddrs(ifap);
 }
 
-void freeifaddrs(struct ifaddrs *ifa)
+void __net_freeifaddrs(struct ifaddrs *ifa)
 {
     free(ifa);
 }
