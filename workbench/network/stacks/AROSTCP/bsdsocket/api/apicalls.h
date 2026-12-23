@@ -56,6 +56,7 @@ extern LONG __send(LONG, const char *, LONG, LONG, struct SocketBase *);
 extern LONG __sendto(LONG, const char *, LONG, LONG, struct sockaddr *, LONG, struct SocketBase *);
 extern LONG __socket(LONG, LONG, LONG, struct SocketBase *);
 extern LONG __IoctlSocket(LONG fdes, ULONG cmd, caddr_t data, struct SocketBase *libPtr);
+extern LONG api_ioctl(LONG fdes, struct socket *hookso, ULONG cmd, caddr_t data, struct SocketBase *libPtr);
 extern LONG __WaitSelect(ULONG, fd_set *, fd_set *, fd_set *, struct timeval *, ULONG *, struct SocketBase *);
 extern struct hostent * __gethostbyaddr(UBYTE *, int, int, struct SocketBase *);
 extern LONG __gethostname(STRPTR, LONG, struct SocketBase *);

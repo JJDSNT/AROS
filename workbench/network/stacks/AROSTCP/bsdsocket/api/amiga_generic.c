@@ -111,10 +111,12 @@ static inline int ffs(int mask)
 
 
 /*
- * Ioctl system call
+ * A request on a socket: IoctlSocket(), and posixc's ioctl() through the
+ * hook of fd.library (amiga_fdhooks.c). The socket is the one libPtr's table
+ * has under fdes; or hookso, when the caller found it by the descriptor alone
+ * and libPtr may be a base without it. Returns 0 or the error.
  */
-
-LONG __IoctlSocket(LONG fdes, ULONG cmd, caddr_t data, struct SocketBase *libPtr)
+LONG api_ioctl(LONG fdes, struct socket *hookso, ULONG cmd, caddr_t data, struct SocketBase *libPtr)
 {
     register int error;
     register u_int size;
@@ -128,8 +130,6 @@ LONG __IoctlSocket(LONG fdes, ULONG cmd, caddr_t data, struct SocketBase *libPtr
      * Note: Syscall semaphore is essential here if two processes can access
      * the same socket. (can it be changed to spl_? ?)
      */
-    CHECK_TASK();
-    DSYSCALLS(log(LOG_DEBUG, "IoctlSocket(%ld, 0x%08lx, 0x%08lx) called", fdes, cmd, *(ULONG *)data);)
 
     /*
      * The library-call boundary can deliver the 32-bit cmd zero-extended,
@@ -165,6 +165,13 @@ LONG __IoctlSocket(LONG fdes, ULONG cmd, caddr_t data, struct SocketBase *libPtr
 
     ObtainSyscallSemaphore(libPtr);
 
+#if defined(ENABLE_FDLIBRARY)
+    if(hookso != NULL) {
+        error = fdhooks_valid(fdes, so = hookso) ? 0 : EBADF;
+        if(error)
+            goto Return;
+    } else
+#endif
     if(error = getSock(libPtr, fdes, &so))
         goto Return;
 
@@ -174,6 +181,10 @@ LONG __IoctlSocket(LONG fdes, ULONG cmd, caddr_t data, struct SocketBase *libPtr
     size = IOCPARM_LEN(cmd);
     if(size == 0 || size > IOCPARM_MAX) {
         error = ENOTTY;
+        goto Return;
+    }
+    if(data == NULL) {
+        error = EFAULT;
         goto Return;
     }
     if(!(cmd & IOC_IN) && cmd & IOC_OUT)
@@ -296,7 +307,21 @@ Return:
     if(nd != NULL)
         netdemand_leave(nd);
     DOPTERR(if(error) log(LOG_ERR, "IoctlSocket(): error %ld on command 0x%08lx", (long)error, cmd);)
-        API_STD_RETURN(error, 0);
+    return error;
+}
+
+/*
+ * Ioctl system call
+ */
+
+LONG __IoctlSocket(LONG fdes, ULONG cmd, caddr_t data, struct SocketBase *libPtr)
+{
+    LONG error;
+
+    CHECK_TASK();
+    DSYSCALLS(log(LOG_DEBUG, "IoctlSocket(%ld, 0x%08lx, 0x%08lx) called", fdes, cmd, data);)
+    error = api_ioctl(fdes, NULL, cmd, data, libPtr);
+    API_STD_RETURN(error, 0);
 }
 
 AROS_LH3(LONG, IoctlSocket,

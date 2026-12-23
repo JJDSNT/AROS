@@ -234,6 +234,7 @@ struct SocketNode {
  */
 BOOL api_init(VOID);
 struct SocketBase *api_hookbase_open(VOID);
+BOOL fdhooks_valid(LONG fd, struct socket *so);           /* amiga_fdhooks.c */
 VOID api_hookbase_close(struct SocketBase *);
 BOOL api_show(VOID);
 VOID api_hide(VOID);

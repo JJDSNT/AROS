@@ -40,6 +40,8 @@
 
 #include <api/amiga_api.h>
 #include <api/amiga_libcallentry.h>
+#include <api/apicalls.h>
+#include <net/netdemand.h>
 #include <kern/uipc_socket_protos.h>
 
 /* fd.library base, opened once at api_init().  Shared (single instance). */
@@ -91,7 +93,7 @@ static void fdh_task_done(struct SocketBase *p, BOOL temp)
 }
 
 /* fd still leads to so; the caller holds syscall_semaphore */
-static BOOL fdh_valid(LONG fd, struct socket *so)
+BOOL fdhooks_valid(LONG fd, struct socket *so)
 {
     return so != NULL && FD_GetOwner(fd) == FD_OWNER_BSDSOCKET &&
            FD_GetData(fd) == so;
@@ -142,7 +144,7 @@ static SIPTR fdh_sock_read(APTR data, LONG fd, APTR buf, IPTR nbytes, LONG *perr
     len = nbytes;
 
     ObtainSyscallSemaphore(p);
-    if (fdh_valid(fd, so))
+    if (fdhooks_valid(fd, so))
     {
         so->so_refcnt++;    /* the owner may close it while we sleep */
         error = soreceive(so, &from, &auio, (struct mbuf **)0, &control, (int *)&flags);
@@ -188,7 +190,7 @@ static SIPTR fdh_sock_write(APTR data, LONG fd, CONST_APTR buf, IPTR nbytes, LON
     len = nbytes;
 
     ObtainSyscallSemaphore(p);
-    if (fdh_valid(fd, so))
+    if (fdhooks_valid(fd, so))
     {
         so->so_refcnt++;    /* the owner may close it while we sleep */
         error = sosend(so, (struct mbuf *)0, &auio, (struct mbuf *)0, (struct mbuf *)0, 0);
@@ -264,23 +266,41 @@ static LONG fdh_sock_dup(APTR data, LONG fd, LONG newfd, LONG *perror)
 }
 
 /*
- * A subset of ioctl() that matters for sockets.  Acting directly on the
- * struct socket avoids the fd lookup __IoctlSocket() would do.  As a small
- * extension, FIONBIO with a NULL argument *queries* the non-blocking flag
- * (returned as the result) so posixc's fcntl(F_GETFL) can report O_NONBLOCK.
+ * ioctl(): what IoctlSocket() does, by the same code (api_ioctl()), but for
+ *
+ * - FIONBIO with a NULL argument, a small extension: it queries the
+ *   non-blocking flag (returned as the result), so that posixc's
+ *   fcntl(F_GETFL) can report O_NONBLOCK;
+ * - FIONREAD and SIOCATMARK give an int, as everywhere else. IoctlSocket()'s
+ *   are a long, which where that is longer would be written past the int;
+ * - the owner's requests (FIOSETOWN, SIOCGPGRP, ...) are refused: here they
+ *   take a struct Task *, and who calls ioctl() has a process ID in an int;
+ * - what is no request for a socket (a terminal's window size) is ENOTTY and
+ *   leaves the argument as it is.
  */
 static LONG fdh_sock_ioctl(APTR data, LONG fd, IPTR request, APTR arg, LONG *perror)
 {
     struct socket *so = (struct socket *)data;
+    struct SocketBase *p;
     LONG result = 0, error = 0;
+    long value;
+    BOOL temp;
 
-    api_lock();
-    if (!fdh_valid(fd, so))
-        error = EBADF;
-    else switch (request)
+    if (so == NULL) { *perror = EBADF; return -1; }  /* fd without a socket */
+
+    switch (request)
     {
     case FIONBIO:
-        if (arg == NULL)
+    case FIONREAD:
+        api_lock();
+        if (!fdhooks_valid(fd, so))
+            error = EBADF;
+        else if (request == FIONREAD)
+        {
+            if (arg)
+                *(int *)arg = (int)so->so_rcv.sb_cc;
+        }
+        else if (arg == NULL)
             result = (so->so_state & SS_NBIO) ? 1 : 0;
         else
         {
@@ -292,18 +312,45 @@ static LONG fdh_sock_ioctl(APTR data, LONG fd, IPTR request, APTR arg, LONG *per
                 so->so_state &= ~SS_NBIO;
             splx(s);
         }
+        api_unlock();
         break;
 
-    case FIONREAD:
-        if (arg)
-            *(int *)arg = (int)so->so_rcv.sb_cc;
+    case FIOSETOWN:
+    case FIOGETOWN:
+    case SIOCSPGRP:
+    case SIOCGPGRP:
+        error = EINVAL;
         break;
 
     default:
-        error = EINVAL;
+        switch (IOCGROUP(request))
+        {
+        case 'f': case 's': case 'i': case 'I': case 'r': case 'u':
+            break;
+        default:
+            if (!NETIOCTL_GROUP(request))
+                error = ENOTTY;
+            break;
+        }
+        if (error)
+            break;
+        /* some requests wait, and need a base to do it on */
+        if ((p = fdh_task_base(&temp)) == NULL)
+        {
+            error = ENOMEM;
+            break;
+        }
+        if (request == SIOCATMARK && arg != NULL)
+        {
+            error = api_ioctl(fd, so, request, (caddr_t)&value, p);
+            if (error == 0)
+                *(int *)arg = *(int *)&value;
+        }
+        else
+            error = api_ioctl(fd, so, request, (caddr_t)arg, p);
+        fdh_task_done(p, temp);
         break;
     }
-    api_unlock();
 
     if (error) { *perror = error; return -1; }
     return result;
