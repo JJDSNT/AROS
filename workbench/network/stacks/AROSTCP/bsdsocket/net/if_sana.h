@@ -48,6 +48,7 @@ struct IOIPReq {
   struct mbuf       *ioip_reserved;   /* reserved for packet */
   struct mbuf       *ioip_packet;     /* packet */
   struct IOIPReq    *ioip_next;	      /* allocation queue */
+  ULONG              ioip_gen;	      /* ss_gen when it was sent */
 };
 
 /*
@@ -190,6 +191,7 @@ struct sana_softc {
   ULONG           ss_execunit;
   UBYTE           ss_name[IFNAMSIZ];
   ULONG           ss_reloadseen;      /* reload generation this iface was last in config */
+  ULONG              ss_gen;	      /* counts the times it went offline */
   struct sana_softc *ss_next;
 };
 
@@ -205,6 +207,9 @@ struct sana_softc {
  */
 #define SSF_NOUP    (1<<1)	      /* do not put online with the address */
 #define SSF_DELAYUP (1<<2)	      /* configure once the API is shown */
+
+/* The device was put online (sana_restore()) and not offline since. */
+#define SSF_ONLINE  (1<<3)
 
 /* Default configuration flags */
 #define SS_CFLAGS (SSF_TRACK)

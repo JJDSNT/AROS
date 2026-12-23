@@ -116,19 +116,40 @@ static int sana_linktype_wanted(int i);
 static int sana_watchdog(int unit);
 
 /*
- * Whether the interface has been brought online by sana_up(): it has read
- * requests with its driver. Of any link type - which families are part of
- * the running stack decides which types are read.
+ * Every request of an interface goes to its driver here: stamped with the
+ * interface's generation (ss_gen), and in flight - ln_Type cleared, as
+ * SendIO() does - until the driver replies to it, which is what CheckIO() and
+ * WaitIO() go by whatever the driver does with the request meanwhile.
+ * MUST be called at splimp()
  */
-static inline int
-sana_reading(struct sana_softc *ssc)
+static inline void
+sana_submit(struct sana_softc *ssc, struct IOIPReq *req)
 {
-    int i;
+    req->ioip_gen = ssc->ss_gen;
+    req->ioip_s2.ios2_Req.io_Message.mn_Node.ln_Type = 0;
+    BeginIO((struct IORequest *)req);
+}
 
-    for(i = 0; i < SANA_PT_MAX; i++)
-        if(ssc->ss_pt[i].sent != 0)
-            return 1;
-    return 0;
+/*
+ * Whether a reply is of a request from before the interface last went
+ * offline (sana_offline()). A driver may give it at any time after that, also
+ * once the interface is online again, and with any error: it tells nothing
+ * about the state the device is in now. A read is just sent again, and if
+ * the device is offline that one fails with the generation of now.
+ */
+#define sana_stale(ssc, req) ((req)->ioip_gen != (ssc)->ss_gen)
+
+/*
+ * The device is offline, or about to be: what is with the driver now is of
+ * the past, and SIOCSIFFLAGS, an address or the configuration puts the
+ * interface online again.
+ * MUST be called at splimp()
+ */
+static inline void
+sana_offline(struct sana_softc *ssc)
+{
+    ssc->ss_cflags &= ~SSF_ONLINE;
+    ssc->ss_gen++;
 }
 
 /*
@@ -648,12 +669,15 @@ sana_ioctl(register struct ifnet *ifp, int cmd, caddr_t data)
 
         /*
          * Bring the device online if the user wants IFF_UP, the driver
-         * has been initialised (IFF_DRV_RUNNING), but sana_up() hasn't
-         * actually been called yet (no read requests queued).
+         * has been initialised (IFF_DRV_RUNNING), but it is not online:
+         * sana_up() not called yet, or sana_down() since. Not told by
+         * IFF_UP, which can be set before sana_up(), nor by the reads
+         * with the driver: those sana_down() aborted count until
+         * sana_poll() has seen them.
          */
         if((ifr->ifr_flags & IFF_UP) &&
                 (ssc->ss_if.if_flags & IFF_DRV_RUNNING) &&
-                !sana_reading(ssc)) {
+                !(ssc->ss_cflags & SSF_ONLINE)) {
             D(bug("[AROSTCP:SANA] %s: SIFFLAGS bringing interface up .. \n", __func__));
             sana_up(ssc);
         }
@@ -696,12 +720,12 @@ sana_ioctl(register struct ifnet *ifp, int cmd, caddr_t data)
             sana_run(ssc, ssc->ss_reqno, ifa);
         }
         /*
-         * Use "no read requests sent" instead of !IFF_UP to detect whether
+         * Use SSF_ONLINE instead of !IFF_UP to detect whether
          * the device has actually been brought online.  IFF_UP may already be
          * set by a prior SIOCSIFFLAGS from the DHCP client's PREINIT phase, but
          * that does not mean sana_up() (CmdOnline + CmdRead) has been called.
          */
-        if((ssc->ss_if.if_flags & IFF_DRV_RUNNING) && !sana_reading(ssc)) {
+        if((ssc->ss_if.if_flags & IFF_DRV_RUNNING) && !(ssc->ss_cflags & SSF_ONLINE)) {
             if(ssc->ss_cflags & SSF_NOUP) {
                 D(bug("[AROSTCP:SANA] %s: SIFADDR Clearing interface NOUP flag .. \n", __func__));
                 ssc->ss_cflags &= ~SSF_NOUP;
@@ -725,7 +749,7 @@ sana_ioctl(register struct ifnet *ifp, int cmd, caddr_t data)
             D(bug("[AROSTCP:SANA] %s: SIOCAIFADDR_IN6 set interface as running ..\n", __func__));
             sana_run(ssc, ssc->ss_reqno, ifa);
         }
-        if((ssc->ss_if.if_flags & IFF_DRV_RUNNING) && !sana_reading(ssc)) {
+        if((ssc->ss_if.if_flags & IFF_DRV_RUNNING) && !(ssc->ss_cflags & SSF_ONLINE)) {
             if(ssc->ss_cflags & SSF_NOUP) {
                 D(bug("[AROSTCP:SANA] %s: SIOCAIFADDR_IN6 Clearing interface NOUP flag ..\n", __func__));
                 ssc->ss_cflags &= ~SSF_NOUP;
@@ -773,7 +797,7 @@ sana_bringup(struct ifnet *ifp, int online)
     s = splimp();
     if(!(ssc->ss_if.if_flags & IFF_DRV_RUNNING))
         sana_run(ssc, ssc->ss_reqno, NULL);
-    if(online && (ssc->ss_if.if_flags & IFF_DRV_RUNNING) && !sana_reading(ssc)) {
+    if(online && (ssc->ss_if.if_flags & IFF_DRV_RUNNING) && !(ssc->ss_cflags & SSF_ONLINE)) {
         /* the line said UP: nothing is left for a first address to hold back */
         ssc->ss_cflags &= ~SSF_NOUP;
         sana_up(ssc);
@@ -977,7 +1001,7 @@ sana_send_read(struct sana_softc *ssc, WORD count, ULONG type, ULONG mtu,
         req->ioip_s2.ios2_Req.io_Flags = flags;
         if(!ioip_alloc_mbuf(req, mtu))
             goto no_resources;
-        BeginIO((struct IORequest *)req);
+        sana_submit(ssc, req);
     }
     return i;
 
@@ -1081,7 +1105,7 @@ sana_linktype_resume(int index)
 
         /* online: put there by sana_up(), and reading */
         if((ssc->ss_if.if_flags & (IFF_UP | IFF_DRV_RUNNING)) != (IFF_UP | IFF_DRV_RUNNING) ||
-                !sana_reading(ssc) || pt->reqno <= pt->sent)
+                !(ssc->ss_cflags & SSF_ONLINE) || pt->reqno <= pt->sent)
             continue;
         sent = sana_send_read(ssc, pt->reqno - pt->sent, pt->type,
                               lt->lt_mtu ? lt->lt_mtu : ssc->ss_if.if_mtu,
@@ -1157,6 +1181,7 @@ sana_restore(struct sana_softc *ssc)
 
     s = splimp();
     ssc->ss_if.if_flags |= IFF_UP;
+    ssc->ss_cflags |= SSF_ONLINE;
     GetSysTime(&now);
     ssc->ss_if.if_data.ifi_aros_ontime.tv_secs = now.tv_secs;
     ssc->ss_if.if_data.ifi_aros_ontime.tv_micro = now.tv_micro;
@@ -1247,6 +1272,7 @@ sana_down(struct sana_softc *ssc)
 
     DSANA(__log(LOG_DEBUG, "sana_down(%s%d) called", ssc->ss_if.if_name, ssc->ss_if.if_unit);)
     gui_set_interface_state(&ssc->ss_if, MIAMIPANELV_AddInterface_State_GoingOffline);
+    sana_offline(ssc);
     /* Completed, Remove()'d requests are not aborted */
     while(req) {
         if(!CheckIO((struct IORequest *)req)) {
@@ -1312,14 +1338,17 @@ sana_read(struct sana_softc *ssc, struct IOIPReq *req,
     case S2ERR_OUTOFSERVICE:
         /*
          * Somebody put Sana-II driver offline.
-         * We put down also the network interface
+         * We put down also the network interface - unless the read is
+         * from before sana_down(): a driver may fail those with this
+         * error, and the interface may be online again by now.
          */
-        if(ssc->ss_if.if_flags & IFF_UP) {
+        if((ssc->ss_if.if_flags & IFF_UP) && !sana_stale(ssc, req)) {
             /* Show a log message */
             sana2perror(ssc->ss_if.if_name, (struct IOSana2Req *)req);
 
             /* tell it to protocols */
             if_down((struct ifnet *)ssc);
+            sana_offline(ssc);
 
             /* Free mbufs allocated for packet */
             m_freem(req->ioip_reserved);
@@ -1328,9 +1357,10 @@ sana_read(struct sana_softc *ssc, struct IOIPReq *req,
             /* Order an notify when driver is put back online */
             ssc->ss_eventsent++;
             req->ioip_s2.ios2_Req.io_Command = S2_ONEVENT;
+            req->ioip_s2.ios2_Req.io_Flags = 0;
             req->ioip_s2.ios2_WireError = S2EVENT_ONLINE;
             req->ioip_dispatch = sana_online;
-            BeginIO((struct IORequest *)req);
+            sana_submit(ssc, req);
             req = NULL;
             ssc->ss_if.if_flags &= ~IFF_UP;
             gui_set_interface_state(&ssc->ss_if, MIAMIPANELV_AddInterface_State_Offline);
@@ -1364,7 +1394,7 @@ sana_read(struct sana_softc *ssc, struct IOIPReq *req,
         }
         if(ready) {
             req->ioip_s2.ios2_Req.io_Flags = flags;
-            BeginIO((struct IORequest *)req);
+            sana_submit(ssc, req);
             splx(s);
             return m;
         }
@@ -1551,6 +1581,17 @@ sana_online(struct sana_softc *ssc, struct IOIPReq *req)
 {
     LONG events = req->ioip_s2.ios2_WireError;
 
+    /*
+     * Not needed any more: the interface was put online meanwhile - or down
+     * (sana_down()), and an event that had already come does not undo that.
+     */
+    if((ssc->ss_cflags & SSF_ONLINE) || sana_stale(ssc, req)) {
+        ssc->ss_eventsent--;
+        req->ioip_dispatch = NULL;
+        AddHead((struct List *)&ssc->ss_freereq, (struct Node *)req);
+        return;
+    }
+
     if(req->ioip_s2.ios2_Req.io_Error == 0 &&
             events & S2EVENT_ONLINE) {
         ssc->ss_eventsent--;
@@ -1566,7 +1607,7 @@ sana_online(struct sana_softc *ssc, struct IOIPReq *req)
         sana2perror("sana_online", (struct IOSana2Req *)req);
         req->ioip_s2.ios2_Req.io_Command = S2_ONEVENT;
         req->ioip_s2.ios2_WireError = S2EVENT_ONLINE;
-        BeginIO((struct IORequest *)req);
+        sana_submit(ssc, req);
     } else {
         /* Aborted -- probably because "ifconfig xxx/0 down" */
         ssc->ss_eventsent--;
@@ -1677,7 +1718,7 @@ sana_start(struct sana_softc *ssc)
         if(m->m_flags & (M_BCAST | M_MCAST))
             ifp->if_omcasts++;
 
-        BeginIO((struct IORequest *)req);
+        sana_submit(ssc, req);
     }
 }
 
