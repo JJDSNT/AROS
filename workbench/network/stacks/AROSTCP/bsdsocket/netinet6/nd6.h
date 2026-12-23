@@ -113,7 +113,7 @@ struct nd_ifinfo {
 	int recalctm;			/* RecalcReachable countdown */
 	u_int8_t chlim;			/* CurHopLimit */
 	int nbrs;			/* neighbour cache entries on the link */
-	int rtr_soliciting;		/* # RS sent so far */
+	int rtr_soliciting;		/* # RS sent, 0 when not asking */
 	long rtr_solicit_timer;		/* next RS time (seconds) */
 };
 #define ND6_IFF_PERFORMNUD	0x01	/* perform NUD */
@@ -305,6 +305,8 @@ void nd6_dad_ns_input(struct in6_ifaddr *);
 /* --- nd6_rtr.c: Router Solicitation / Advertisement --- */
 void nd6_rs_input(struct mbuf *, int, int);
 void nd6_rs_output(struct ifnet *);
+void nd6_rs_start(struct ifnet *);
+void nd6_rs_timer(struct nd_ifinfo *, long now);
 void nd6_ra_input(struct mbuf *, int, int);
 void nd6_redirect_input(struct mbuf *, int, int);
 struct nd_defrouter *defrouter_lookup(struct in6_addr *, struct ifnet *);

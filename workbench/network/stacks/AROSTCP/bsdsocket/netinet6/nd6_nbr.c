@@ -635,7 +635,7 @@ nd6_dad_start(struct in6_ifaddr *ia)
         ia->ia6_ifaflags &= ~IN6_IFF_TENTATIVE;
         nd6_dad_announce(ia);
         if(IN6_IS_ADDR_LINKLOCAL(&ia->ia_addr.sin6_addr))
-            nd6_rs_output(ifp);
+            nd6_rs_start(ifp);
         return;
     }
 
@@ -754,7 +754,7 @@ nd6_dad_timer(void)
              * later, do not start that again.
              */
             if(IN6_IS_ADDR_LINKLOCAL(&dp->ia->ia_addr.sin6_addr))
-                nd6_rs_output(dp->ifp);
+                nd6_rs_start(dp->ifp);
             /* remove from queue */
             *pp = dp->next;
             FREE(dp, M_PCB);

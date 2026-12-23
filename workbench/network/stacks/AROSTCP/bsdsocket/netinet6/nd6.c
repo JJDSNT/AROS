@@ -1109,17 +1109,8 @@ nd6_timer(void *arg)
     /* RS retransmission for interfaces still soliciting */
     {
         struct nd_ifinfo *ndi;
-        for(ndi = nd6_ifinfos; ndi; ndi = ndi->next) {
-            if(ndi->rtr_soliciting > 0 &&
-                    ndi->rtr_soliciting < ND6_MAX_RTR_SOLICITATIONS &&
-                    ndi->rtr_solicit_timer != 0 &&
-                    now >= ndi->rtr_solicit_timer) {
-                nd6_rs_output(ndi->ifp);
-                ndi->rtr_soliciting++;
-                ndi->rtr_solicit_timer = now +
-                                         ND6_RTR_SOLICITATION_INTERVAL;
-            }
-        }
+        for(ndi = nd6_ifinfos; ndi; ndi = ndi->next)
+            nd6_rs_timer(ndi, now);
     }
     if(nd6_timer_ticks <= 10) {
         D(bug("[AROSTCP:ND6] %s: tick=%d returning\n",
