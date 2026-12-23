@@ -871,6 +871,7 @@ in6_if_up(struct ifnet *ifp)
  *
  * Works like ifconf()/SIOCGIFCONF but fills the buffer with
  * in6_ifreq entries, one per IPv6 address on all interfaces.
+ * Both read the interfaces' own lists, so their order is the same.
  * ifc->ifc_len is set to the number of bytes written on return.
  * ------------------------------------------------------------------ */
 int
@@ -878,27 +879,33 @@ in6_ifconf(int cmd, caddr_t data)
 {
     struct in6_ifconf *ifc = (struct in6_ifconf *)data;
     struct in6_ifreq  *ifrp;
-    struct in6_ifaddr *ia;
+    struct ifnet *ifp;
+    struct ifaddr *ifa;
     int space, error = 0;
+    spl_t s = splimp();     /* addresses that expire are freed at spl */
 
     ifrp  = ifc->ifc6_req;
     space = ifc->ifc6_len;
 
-    for(ia = in6_ifaddr; ia && space >= (int)sizeof(*ifrp); ia = ia->ia_next) {
-        struct in6_ifreq ifr6;
-        struct ifnet *ifp = ia->ia6_ifp;
-        if(ifp == NULL)
-            continue;
+    for(ifp = ifnet_list; ifp; ifp = ifp->if_next)
+        for(ifa = ifp->if_addrlist; ifa; ifa = ifa->ifa_next) {
+            struct in6_ifreq ifr6;
 
-        bzero(&ifr6, sizeof(ifr6));
-        if_fullname(ifp, ifr6.ifr_name, sizeof(ifr6.ifr_name));
-        ifr6.ifr_ifru.ifru_addr = ia->ia_addr;
+            if(ifa->ifa_addr->sa_family != AF_INET6)
+                continue;
+            if(space < (int)sizeof(*ifrp))
+                goto full;
+            bzero(&ifr6, sizeof(ifr6));
+            if_fullname(ifp, ifr6.ifr_name, sizeof(ifr6.ifr_name));
+            ifr6.ifr_ifru.ifru_addr = *IA6_SIN6(ifa);
 
-        bcopy(&ifr6, ifrp, sizeof(ifr6));
-        ifrp++;
-        space -= sizeof(ifr6);
-    }
+            bcopy(&ifr6, ifrp, sizeof(ifr6));
+            ifrp++;
+            space -= sizeof(ifr6);
+        }
 
+full:
+    splx(s);
     ifc->ifc6_len -= space;
     return error;
 }

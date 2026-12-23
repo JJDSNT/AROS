@@ -1159,6 +1159,15 @@ locals before summing rather than reading them through a `u_int16_t *` taken fro
 
 ## 9. Routing and link layer
 
+**Lists of interfaces and addresses.** Each interface's `if_addrlist` is the inventory: its
+link-level address first (`if_attach()`; name and index), then its IPv4 and IPv6 addresses.
+`SIOCGIFCONF` (all of them) and `SIOCGLIFADDR` (IPv6 only) copy from it into the caller's buffer, in
+the same order; what does not fit is left out and nothing says so, as on BSD, so a caller asks again
+with a larger one until there is room to spare. Inside the stack `getifaddrs()`
+(`api/getifaddrs.c`) returns it whole in one allocation, each entry with its flags, netmask and
+broadcast or destination address; `if_nameindex()` and its like use it. A new list of addresses is
+to be made from that one, not from another walk.
+
 - **Routing** uses the classic BSD radix tree (`radix.c`) with `route.c` (`rtalloc`/`rtrequest`/
   `rtfree` reference counting) and the `PF_ROUTE` socket interface (`rtsock.c`).
 - **Interfaces** are managed in `if.c`; `if_loop.c` provides the loopback `lo0`. Its MTU follows the
