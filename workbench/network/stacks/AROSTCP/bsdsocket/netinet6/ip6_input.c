@@ -88,12 +88,12 @@ struct ip6q {
     struct ip6q  *prev;
     struct ip6asfrag *ip6q_down;  /* fragment chain */
     u_int32_t     ip6q_ident;     /* fragment identification */
-    u_int8_t      ip6q_nxt;       /* next header of original */
+    u_int8_t      ip6q_nxt;       /* next header of original: the first fragment's */
     struct in6_addr ip6q_src;
     struct in6_addr ip6q_dst;
     int           ip6q_ttl;       /* time to live (ticks) */
     int           ip6q_nfrag;     /* # fragments received */
-    int           ip6q_unfrglen;  /* unfragmentable part length */
+    int           ip6q_unfrglen;  /* the first fragment's unfragmentable part length */
     int           ip6q_dead;      /* its fragments were at odds: takes no more */
 };
 
@@ -103,6 +103,7 @@ struct ip6asfrag {
     struct mbuf      *m;
     int               off;       /* offset in original datagram */
     int               frglen;    /* fragment payload length */
+    int               hdrlen;    /* what is in front of the payload in m */
     int               mff;       /* more fragments flag */
 };
 
@@ -283,9 +284,7 @@ frag6_input(struct mbuf *m, int off)
         q6->ip6q_ident = fh->ip6f_ident;
         q6->ip6q_src   = ip6->ip6_src;
         q6->ip6q_dst   = ip6->ip6_dst;
-        q6->ip6q_nxt   = fh->ip6f_nxt;
         q6->ip6q_ttl   = IP6_FRAGTTL;
-        q6->ip6q_unfrglen = off - sizeof(struct ip6_hdr);
 
         /* insert at head of queue list */
         q6->next = ip6q.next;
@@ -305,6 +304,12 @@ frag6_input(struct mbuf *m, int off)
     af6->m      = m;
     af6->off    = fragoff;
     af6->frglen = frglen;
+    af6->hdrlen = off + sizeof(struct ip6_frag);
+    if(fragoff == 0) {
+        /* the headers are those of the first fragment, whichever came first */
+        q6->ip6q_nxt = fh->ip6f_nxt;
+        q6->ip6q_unfrglen = off - sizeof(struct ip6_hdr);
+    }
     af6->mff    = mff ? 1 : 0;
 
     /* insert in offset-sorted order */
@@ -336,6 +341,12 @@ frag6_input(struct mbuf *m, int off)
         if(!have_last) {
             splx(s);
             return NULL;  /* haven't seen last fragment */
+        }
+        if(q6->ip6q_unfrglen + next_expected > IPV6_MAXPACKET) {
+            /* with the first one's headers it is too long after all */
+            frag6_kill(q6);
+            splx(s);
+            return NULL;
         }
     }
 
@@ -373,9 +384,7 @@ frag6_input(struct mbuf *m, int off)
             while(naf6) {
                 struct ip6asfrag *next = naf6->next;
                 struct mbuf *fm = naf6->m;
-                int strip = sizeof(struct ip6_hdr) + q6->ip6q_unfrglen
-                            + sizeof(struct ip6_frag);
-                m_adj(fm, strip);
+                m_adj(fm, naf6->hdrlen);
                 result->m_pkthdr.len += fm->m_pkthdr.len;
                 tail->m_next = fm;
                 while(tail->m_next)
@@ -389,7 +398,19 @@ frag6_input(struct mbuf *m, int off)
         /* fix up the IPv6 header */
         rip6 = mtod(result, struct ip6_hdr *);
         rip6->ip6_plen = htons(result->m_pkthdr.len - sizeof(struct ip6_hdr));
-        rip6->ip6_nxt  = q6->ip6q_nxt;
+        if(q6->ip6q_unfrglen == 0)
+            rip6->ip6_nxt = q6->ip6q_nxt;
+        else {
+            /* the header in front of the Fragment header names what follows;
+             * ip6_input() has been through all of them, so they are whole
+             * and in one piece */
+            u_int8_t *p = (u_int8_t *)(rip6 + 1);
+            u_int8_t *end = p + q6->ip6q_unfrglen;
+
+            while(p + (((struct ip6_ext *)p)->ip6e_len + 1) * 8 < end)
+                p += (((struct ip6_ext *)p)->ip6e_len + 1) * 8;
+            ((struct ip6_ext *)p)->ip6e_nxt = q6->ip6q_nxt;
+        }
 
         /* free the first fragment descriptor (mbuf is now result) */
         bsd_free(af6, M_FTABLE);

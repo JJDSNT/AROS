@@ -9,7 +9,8 @@
 
     A fragment that comes twice changes nothing; fragments that overlap, or
     disagree about the end, make the datagram invalid, as does an end past
-    what a packet can have.
+    what a packet can have. Headers in front of the fragment (a Hop-by-Hop
+    Options header) stay, each fragment having its own.
 
     The fragments are sent from raw sockets to ::1.
     Usage:  cunit-net-reass6
@@ -175,6 +176,26 @@ static void cut(int off, int len, int more)
                     (int)sizeof(p.f) + len);
 }
 
+/* The same behind a Hop-by-Hop Options header of n * 8 bytes of padding. */
+static void cut_hbh(int n, int off, int len, int more)
+{
+    struct { unsigned char hbh[16]; struct ip6_frag f; unsigned char data[24]; } p;
+    unsigned char *q = (unsigned char *)&p + 16 - n * 8;
+    int s = socket(AF_INET6, SOCK_RAW, IPPROTO_HOPOPTS), size = n * 8 + sizeof(p.f) + len;
+
+    bzero(&p, sizeof(p));
+    q[0] = IPPROTO_FRAGMENT;
+    q[1] = n - 1;
+    q[2] = 1;                           /* PadN */
+    q[3] = n * 8 - 4;
+    p.f.ip6f_nxt = IPPROTO_UDP;
+    p.f.ip6f_offlg = htons(off) | (more ? IP6F_MORE_FRAG : 0);
+    p.f.ip6f_ident = htonl(id);
+    memcpy(p.data, dgram + off, len);
+    CU_ASSERT_EQUAL(sendto(s, (char *)q, size, 0, (struct sockaddr *)&lo, sizeof(lo)), size);
+    CloseSocket(s);
+}
+
 /* 1 if it arrived as it is, 0 if nothing did within a second, else -1. */
 static int arrived(void)
 {
@@ -262,6 +283,27 @@ void testREASS6_TOO_LONG(void)
     CU_ASSERT(whole());
 }
 
+void testREASS6_HEADERS(void)
+{
+    CU_ASSERT_FATAL(cut_open());
+    cut_hbh(1, 0, 8, 1), cut_hbh(1, 8, 16, 0);
+    CU_ASSERT_EQUAL(arrived(), 1);
+    cut_close();
+    CU_ASSERT_FATAL(cut_open());
+    cut_hbh(2, 8, 16, 0), cut_hbh(2, 0, 8, 1);
+    CU_ASSERT_EQUAL(arrived(), 1);
+    cut_close();
+}
+
+/* The length of each is its own; the first one's are the datagram's. */
+void testREASS6_HEADERS_DIFFER(void)
+{
+    CU_ASSERT_FATAL(cut_open());
+    cut(16, 8, 0), cut_hbh(1, 0, 8, 1), cut_hbh(2, 8, 8, 1);
+    CU_ASSERT_EQUAL(arrived(), 1);
+    cut_close();
+}
+
 int main(void)
 {
     CU_pSuite p;
@@ -289,7 +331,9 @@ int main(void)
         !CU_add_test(p, "a fragment that comes twice", testREASS6_TWICE) ||
         !CU_add_test(p, "fragments that overlap", testREASS6_OVERLAP) ||
         !CU_add_test(p, "fragments that disagree about the end", testREASS6_ENDS) ||
-        !CU_add_test(p, "an end past what a packet can have", testREASS6_TOO_LONG))
+        !CU_add_test(p, "an end past what a packet can have", testREASS6_TOO_LONG) ||
+        !CU_add_test(p, "a header in front of the fragments", testREASS6_HEADERS) ||
+        !CU_add_test(p, "headers that differ in length", testREASS6_HEADERS_DIFFER))
     {
         CU_cleanup_registry();
         CloseLibrary(SocketBase);
