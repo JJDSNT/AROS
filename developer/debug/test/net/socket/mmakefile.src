@@ -123,7 +123,7 @@ USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
 #MM test-socket-yes-cunit-net : includes includes-copy linklibs linklibs-cunit network-linklibs-netlib
 
 %build_progs mmake=test-socket-yes-cunit-net \
-    files="cunit-net-getifaddrs" targetdir=$(CUNITEXEDIR) \
+    files="cunit-net-getifaddrs cunit-net-ifname" targetdir=$(CUNITEXEDIR) \
     uselibs="cunit posixc net"
 
 %common

@@ -60,6 +60,7 @@
 /* Weak: a program that brings its own pair (Rust's std has one) keeps it,
  * wherever this library stands in the link. */
 int getifaddrs(struct ifaddrs **ifap) __attribute__((weak));
+int __net_getifaddrs(struct ifaddrs **ifap);    /* this library's, for the library */
 void freeifaddrs(struct ifaddrs *ifa) __attribute__((weak));
 
 #define TRIES   5       /* while the list grows between its size and itself */
@@ -190,7 +191,7 @@ static void walk(struct out *o, const char *buf, LONG len)
     }
 }
 
-int getifaddrs(struct ifaddrs **ifap)
+int __net_getifaddrs(struct ifaddrs **ifap)
 {
     struct out o;
     char *buf;
@@ -223,6 +224,11 @@ int getifaddrs(struct ifaddrs **ifap)
     free(buf);
     *ifap = o.list;
     return 0;
+}
+
+int getifaddrs(struct ifaddrs **ifap)
+{
+    return __net_getifaddrs(ifap);
 }
 
 void freeifaddrs(struct ifaddrs *ifa)

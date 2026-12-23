@@ -529,6 +529,20 @@ struct if_nameindex {
 	char 			*if_name;
 };
 
+#ifndef KERNEL
+/*
+ * RFC 3493's calls, in libnet.a (-lnet). miami.library has the same as
+ * vectors, which are macros after <proto/miami.h>: what one of the two
+ * if_nameindex() gave goes back to its own if_freenameindex().
+ */
+__BEGIN_DECLS
+unsigned int (if_nametoindex)(const char *ifname);
+char *(if_indextoname)(unsigned int ifindex, char *ifname);
+struct if_nameindex *(if_nameindex)(void);
+void (if_freenameindex)(struct if_nameindex *ptr);
+__END_DECLS
+#endif
+
 #ifndef NET_IF_ARP_H
 #include <net/if_arp.h>
 #endif

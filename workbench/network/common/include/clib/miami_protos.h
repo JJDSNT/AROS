@@ -5,6 +5,8 @@
     Copyright (C) 2005-2026, The AROS Development Team. All rights reserved.
 */
 
+#include <stddef.h>
+#include <sys/cdefs.h>
 #include <aros/libcall.h>
 
 AROS_LP7(int, MiamiSysCtl,
@@ -152,12 +154,14 @@ AROS_LP7(LONG, getnameinfo,
          AROS_LPA(LONG, flags, D3),
          LIBBASETYPEPTR, MiamiBase, 45, Miami
 );
-AROS_LP1(LONG, if_nametoindex,
-         AROS_LPA(char *, name, A0),
+__BEGIN_DECLS
+/* the types are RFC 3493's, as in <net/if.h>, which declares libnet.a's */
+AROS_LP1(unsigned int, if_nametoindex,
+         AROS_LPA(const char *, name, A0),
          LIBBASETYPEPTR, MiamiBase, 46, Miami
 );
 AROS_LP2(char *, if_indextoname,
-         AROS_LPA(LONG, index, D0),
+         AROS_LPA(unsigned int, index, D0),
          AROS_LPA(char *, name, A0),
          LIBBASETYPEPTR, MiamiBase, 47, Miami
 );
@@ -168,6 +172,7 @@ AROS_LP1(void, if_freenameindex,
          AROS_LPA(struct if_nameindex *, nameindex, D0),
          LIBBASETYPEPTR, MiamiBase, 49, Miami
 );
+__END_DECLS
 AROS_LP0(LONG, MiamiSupportsIPV6,
          LIBBASETYPEPTR, MiamiBase, 50, Miami
 );
