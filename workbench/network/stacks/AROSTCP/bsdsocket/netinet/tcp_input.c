@@ -3014,7 +3014,7 @@ int offer;
     else
 #endif /* RTV_MTU */
     {
-        mss = ifp->if_mtu - min_protoh;
+        mss = INF_LINKMTU(inf, ifp) - min_protoh;
         if(!local)
             mss = MIN(mss, mssdflt);
     }
@@ -3123,9 +3123,9 @@ struct tcpcb *tp;
     if(rt != NULL && rt->rt_rmx.rmx_mtu)
         mss = rt->rt_rmx.rmx_mtu - (inf->inf_hdrlen + sizeof(struct tcphdr));
     else if(ifp != NULL)
-        mss = ifp->if_mtu - (inf->inf_hdrlen + sizeof(struct tcphdr));
+        mss = INF_LINKMTU(inf, ifp) - (inf->inf_hdrlen + sizeof(struct tcphdr));
     else if(rt != NULL)
-        mss = rt->rt_ifp->if_mtu - (inf->inf_hdrlen + sizeof(struct tcphdr));
+        mss = INF_LINKMTU(inf, rt->rt_ifp) - (inf->inf_hdrlen + sizeof(struct tcphdr));
     else
         mss = *inf->inf_mssdflt;
     if(rt != NULL && (inf->inf_flags & INF_RTREF))

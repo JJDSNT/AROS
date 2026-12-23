@@ -403,9 +403,9 @@ ip6_forward(struct mbuf *m, struct ifnet *srcifp)
     ifp = rt->rt_ifp;
 
     /* Packet too big? Send ICMPv6 Packet Too Big */
-    if(m->m_pkthdr.len > ifp->if_mtu) {
+    if((u_int32_t)m->m_pkthdr.len > nd6_linkmtu(ifp)) {
         icmp6_error(m, ICMP6_PACKET_TOO_BIG, 0,
-                    ifp->if_mtu);
+                    nd6_linkmtu(ifp));
         RTFREE(rt);
         ip6stat.ip6s_cantfrag++;
         return;
