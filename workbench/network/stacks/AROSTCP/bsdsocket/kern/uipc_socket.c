@@ -451,6 +451,9 @@ static inline void uioread(caddr_t cp, int n, struct uio *uio)
  *
  * Returns nonzero on error, timeout or signal; callers
  * must check for short counts if EINTR/ERESTART are returned.
+ * Out of mbufs after a part of the data went to the protocol, it
+ * returns 0 and uio_resid tells what is left: ENOBUFS means that
+ * nothing was taken.
  * Data and control buffers are freed on return.
  */
 int
@@ -468,6 +471,8 @@ int flags;
     struct mbuf **mp;
     register struct mbuf *m;
     register long space, len, resid;
+    long asked, left;		/* uio_resid at first, and as of the last
+				   data the protocol has taken */
     int clen = 0, error, dontroute, mlen;
     spl_t s;
     int atomic = sosendallatonce(so) || top;
@@ -476,6 +481,7 @@ int flags;
         resid = uio->uio_resid;
     else
         resid = top->m_pkthdr.len;
+    asked = left = resid;
 
     dontroute =
         (flags & MSG_DONTROUTE) && (so->so_options & SO_DONTROUTE) == 0 &&
@@ -555,6 +561,9 @@ restart:
                     } else {
                         MGET(m, M_WAIT, MT_DATA);
                         if(m == NULL) {
+                            /* of a stream, what there is goes */
+                            if(!atomic)
+                                break;
                             error = ENOBUFS;
                             goto release;
                         }
@@ -633,10 +642,20 @@ nopages:
             mp = &top;
             if(error)
                 goto release;
+            left = resid;
         } while(resid && space > 0);
     } while(resid);
 
 release:
+    /*
+     * What the protocol has is sent whatever happens to the rest, so the
+     * caller is told how much that is. uioread() has counted the mbufs
+     * that did not get there as well, and those are freed here.
+     */
+    if(error == ENOBUFS && uio && !atomic && left != asked) {
+        uio->uio_resid = left;
+        error = 0;
+    }
     sbunlock(&so->so_snd);
 out:
     if(top)
