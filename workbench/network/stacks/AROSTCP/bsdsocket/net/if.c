@@ -149,8 +149,96 @@ int uban;
 }
 #endif
 
+/*
+ * THE NUMBERS OF THE INTERFACES. A new interface has the next one after the
+ * last given that no interface has: never 0, which means none, and at most
+ * IF_INDEXMAX, as ifr_index is a signed short. A number so comes back only
+ * after all the others, but it does. What is kept longer than the interface
+ * it was made for keeps the number's generation too (if_generation()), and is
+ * not taken for one of an interface that has the number later. The
+ * generation is the stack's own: no structure or call of the SDK has it.
+ * It would take 2^32 interfaces to repeat.
+ *
+ * Both tables have if_indexlim places, for the numbers from 1; if_index is
+ * the highest given so far.
+ */
+#define IF_INDEXMAX 32767
+
 int if_index = 0;
 struct ifaddr **ifnet_addrs;
+static u_int32_t *if_gens;
+static int if_indexlim = 0;
+
+/* Twice the places. 0 if there is no memory, and all is as it was. */
+static int
+if_growindex(void)
+{
+    int lim = if_indexlim ? if_indexlim * 2 : 16;
+    struct ifaddr **addrs, **oaddrs = ifnet_addrs;
+    u_int32_t *gens, *ogens = if_gens;
+    spl_t s;
+
+    addrs = bsd_malloc(lim * sizeof(*addrs), M_IFADDR, M_WAITOK);
+    gens = bsd_malloc(lim * sizeof(*gens), M_IFADDR, M_WAITOK);
+    if(addrs == NULL || gens == NULL) {
+        if(addrs)
+            bsd_free(addrs, M_IFADDR);
+        if(gens)
+            bsd_free(gens, M_IFADDR);
+        return (0);
+    }
+    bzero((caddr_t)addrs, lim * sizeof(*addrs));
+    bzero((caddr_t)gens, lim * sizeof(*gens));
+    s = splimp();
+    if(oaddrs) {
+        bcopy((caddr_t)oaddrs, (caddr_t)addrs, if_indexlim * sizeof(*addrs));
+        bcopy((caddr_t)ogens, (caddr_t)gens, if_indexlim * sizeof(*gens));
+    }
+    ifnet_addrs = addrs;
+    if_gens = gens;
+    if_indexlim = lim;
+    splx(s);
+    if(oaddrs) {
+        bsd_free(oaddrs, M_IFADDR);
+        bsd_free(ogens, M_IFADDR);
+    }
+    return (1);
+}
+
+/* A number for a new interface, 0 if there is none. */
+static int
+if_newindex(void)
+{
+    static int last = 0;
+    static u_int32_t gen = 0;
+    struct ifnet *ifp;
+    int tries;
+
+    for(tries = 0; tries < IF_INDEXMAX; tries++) {
+        if(++last > IF_INDEXMAX || (last > if_indexlim && !if_growindex()))
+            last = 1;
+        if(last > if_indexlim)
+            return (0);
+        for(ifp = ifnet; ifp != NULL && ifp->if_index != last; ifp = ifp->if_next)
+            ;
+        if(ifp == NULL) {
+            if(++gen == 0)
+                gen = 1;
+            if_gens[last - 1] = gen;
+            if(last > if_index)
+                if_index = last;
+            return (last);
+        }
+    }
+    return (0);
+}
+
+/* Which of the interfaces that have had the number it is, or was last. */
+u_int32_t
+if_generation(int index)
+{
+    return (index > 0 && index <= if_index ? if_gens[index - 1] : 0);
+}
 
 /*
  * Attach an interface to the
@@ -165,23 +253,14 @@ struct ifnet *ifp;
     char workbuf[12], *unitname;
     register struct sockaddr_dl *sdl;
     register struct ifaddr *ifa;
-    static int if_indexlim = 8;
     register struct ifnet **p = &ifnet;
 
+    ifp->if_index = if_newindex();      /* before it is in the list */
     while(*p)
         p = &((*p)->if_next);
     *p = ifp;
-    ifp->if_index = ++if_index;
-    if(ifnet_addrs == 0 || if_index >= if_indexlim) {
-        unsigned n = (if_indexlim <<= 1) * sizeof(ifa);
-        struct ifaddr **q = (struct ifaddr **)
-                            bsd_malloc(n, M_IFADDR, M_WAITOK);
-        if(ifnet_addrs) {
-            aligned_bcopy((caddr_t)ifnet_addrs, (caddr_t)q, n / 2);
-            bsd_free((caddr_t)ifnet_addrs, M_IFADDR);
-        }
-        ifnet_addrs = q;
-    }
+    if(ifp->if_index == 0)
+        return;
     /*
      * create a Link Level name for this device
      */
@@ -205,7 +284,7 @@ struct ifnet *ifp;
     ifa = (struct ifaddr *)bsd_malloc(ifasize, M_IFADDR, M_WAITOK);
     if(ifa == 0)
         return;
-    ifnet_addrs[if_index - 1] = ifa;
+    ifnet_addrs[ifp->if_index - 1] = ifa;
     aligned_bzero((caddr_t)ifa, ifasize);
     sdl = (struct sockaddr_dl *)(ifa + 1);
     ifa->ifa_addr = (struct sockaddr *)sdl;
@@ -240,9 +319,9 @@ struct ifnet *ifp;
  * (rt_purgeif) and every protocol (AF_INET/AF_INET6) address on it, so by the
  * time we run if_addrlist holds only the link-level address.
  *
- * The if_index is deliberately not reclaimed: indices are handed out
- * monotonically and never reused, so no later lookup can resolve the freed
- * index back to this (now freed) ifaddr.
+ * Its number is given to another interface only after all the others
+ * (if_newindex()), and its slot is empty until then, so no lookup can
+ * resolve the number to this (now freed) ifaddr.
  */
 void
 if_detach(ifp)

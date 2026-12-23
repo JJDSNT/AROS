@@ -264,6 +264,7 @@ AROS_LH3(APTR, MiamiPFAddHook,
     struct packet_filter_hook *pf = NULL;
     struct ifnet *ifp;
     int ifindex = 0;
+    u_int32_t ifgen = 0;
 
 #if defined(__AROS__)
     D(bug("[AROSTCP.MIAMI] miami_api.c: MiamiPFAddHook()\n"));
@@ -280,8 +281,10 @@ AROS_LH3(APTR, MiamiPFAddHook,
     if(interface != NULL) {
         api_lock();
         ifp = ifunit((char *)interface);
-        if(ifp)
+        if(ifp) {
             ifindex = ifp->if_index;
+            ifgen = if_generation(ifindex);
+        }
         api_unlock();
     }
     DPF(__log(LOG_DEBUG, "ifindex = %ld", (long)ifindex);)
@@ -290,6 +293,7 @@ AROS_LH3(APTR, MiamiPFAddHook,
         DPF(syslog(LOG_DEBUG, "Handle = 0x%p", pf);)
         if(pf) {
             pf->pfil_ifindex = ifindex;
+            pf->pfil_ifgen = ifgen;
             pf->pfil_hook = hook;
             pf->pfil_hooktype = GetTagData(MIAMITAG_HOOKTYPE, MIAMICPU_M68KREG, taglist);
             /*

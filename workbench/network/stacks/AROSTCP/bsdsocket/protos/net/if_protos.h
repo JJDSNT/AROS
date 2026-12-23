@@ -7,6 +7,8 @@ void if_attach(struct ifnet * ifp);
 
 void if_detach(struct ifnet * ifp);
 
+u_int32_t if_generation(int index);
+
 void if_remove(struct ifnet * ifp);
 
 struct ifaddr * ifa_ifwithaddr(register struct sockaddr * addr);
