@@ -638,6 +638,15 @@ caddr_t data;
     case SIOCGIFCONF:
         return (ifconf(cmd, data));
 
+    case SIOCGIFNAME:           /* the other way round: ifr_index to ifr_name */
+        ifr = (struct ifreq *)data;
+        for(ifp = ifnet; ifp; ifp = ifp->if_next)
+            if(ifp->if_index == (u_short)ifr->ifr_index) {
+                if_fullname(ifp, ifr->ifr_name, sizeof(ifr->ifr_name));
+                return (0);
+            }
+        return (ENXIO);
+
 #if INET6
     case SIOCGLIFADDR:
         return (netfamily_control(AF_INET6, so, cmd, data, NULL));
