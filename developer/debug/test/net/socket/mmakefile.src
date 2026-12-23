@@ -34,6 +34,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-icmp6err \
     cunit-net-ifalias \
     cunit-net-ifalias6 \
+    cunit-net-ifconf \
     cunit-net-iflist \
     cunit-net-inet6 \
     cunit-net-keepalive \
