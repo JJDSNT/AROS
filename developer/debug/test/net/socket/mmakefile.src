@@ -108,6 +108,9 @@ CUNITSOCKETTESTFILES := \
 #MM- test-socket-cunit : test-socket-$(TARGET_UNITTESTS)-cunit
 #MM- test-socket-cunit-quick : test-socket-$(TARGET_UNITTESTS)-cunit-quick
 
+#MM- test-socket-cunit : test-socket-$(TARGET_UNITTESTS)-cunit-net
+#MM- test-socket-cunit-quick : test-socket-$(TARGET_UNITTESTS)-cunit-net-quick
+
 #MM test-socket-yes-cunit : includes includes-copy linklibs linklibs-cunit
 
 USER_INCLUDES := -I$(AROS_CONTRIB_INCLUDES)
@@ -116,5 +119,11 @@ USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
 %build_progs mmake=test-socket-yes-cunit \
     files=$(CUNITSOCKETTESTFILES) targetdir=$(CUNITEXEDIR) \
     uselibs="cunit posixc"
+
+#MM test-socket-yes-cunit-net : includes includes-copy linklibs linklibs-cunit network-linklibs-netlib
+
+%build_progs mmake=test-socket-yes-cunit-net \
+    files="cunit-net-getifaddrs" targetdir=$(CUNITEXEDIR) \
+    uselibs="cunit posixc net"
 
 %common
