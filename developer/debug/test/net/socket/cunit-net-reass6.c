@@ -7,6 +7,10 @@
     the oldest that wait are given up for it. A datagram of more fragments
     than that does not, and takes nothing with it.
 
+    A fragment that comes twice changes nothing; fragments that overlap, or
+    disagree about the end, make the datagram invalid, as does an end past
+    what a packet can have.
+
     The fragments are sent from raw sockets to ::1.
     Usage:  cunit-net-reass6
 */
@@ -117,6 +121,147 @@ void testREASS6_TOO_MANY(void)
     CU_ASSERT(whole());
 }
 
+/* A UDP datagram of 24 bytes to ourselves, cut by hand. */
+static unsigned char dgram[24];
+static struct sockaddr_in6 to;
+static int in, raw;
+
+static int cut_open(void)
+{
+    socklen_t l = sizeof(to);
+    unsigned long sum;
+    int i;
+
+    to = lo;
+    in = socket(AF_INET6, SOCK_DGRAM, 0);
+    raw = socket(AF_INET6, SOCK_RAW, IPPROTO_FRAGMENT);
+    if (in < 0 || raw < 0 || bind(in, (struct sockaddr *)&to, sizeof(to)) != 0 ||
+            getsockname(in, (struct sockaddr *)&to, &l) != 0)
+        return 0;
+    for (i = 8; i < 24; i++)
+        dgram[i] = id + i;
+    dgram[0] = 0x12, dgram[1] = 0x34;
+    memcpy(dgram + 2, &to.sin6_port, 2);
+    dgram[4] = 0, dgram[5] = 24, dgram[6] = dgram[7] = 0;
+    /* the pseudo-header: ::1 twice, the length, the protocol */
+    for (sum = 1 + 1 + 24 + IPPROTO_UDP, i = 0; i < 24; i += 2)
+        sum += dgram[i] << 8 | dgram[i + 1];
+    while (sum >> 16)
+        sum = (sum & 0xffff) + (sum >> 16);
+    dgram[6] = ~sum >> 8, dgram[7] = ~sum;
+    id++;
+    return 1;
+}
+
+static void cut_close(void)
+{
+    if (in >= 0)
+        CloseSocket(in);
+    if (raw >= 0)
+        CloseSocket(raw);
+}
+
+/* Bytes off to off + len of it, as a fragment. */
+static void cut(int off, int len, int more)
+{
+    struct { struct ip6_frag f; unsigned char data[24]; } p;
+
+    bzero(&p, sizeof(p));
+    p.f.ip6f_nxt = IPPROTO_UDP;
+    p.f.ip6f_offlg = htons(off) | (more ? IP6F_MORE_FRAG : 0);
+    p.f.ip6f_ident = htonl(id);
+    memcpy(p.data, dgram + off, len);
+    CU_ASSERT_EQUAL(sendto(raw, (char *)&p, sizeof(p.f) + len, 0, (struct sockaddr *)&lo, sizeof(lo)),
+                    (int)sizeof(p.f) + len);
+}
+
+/* 1 if it arrived as it is, 0 if nothing did within a second, else -1. */
+static int arrived(void)
+{
+    unsigned char got[64];
+    int n;
+
+    if (sock_wait(in, 0, 1) <= 0)
+        return 0;
+    n = recv(in, (char *)got, sizeof(got), 0);
+    return n == 16 && memcmp(got, dgram + 8, 16) == 0 ? 1 : -1;
+}
+
+void testREASS6_ORDER(void)
+{
+    CU_ASSERT_FATAL(cut_open());
+    cut(16, 8, 0), cut(0, 8, 1), cut(8, 8, 1);
+    CU_ASSERT_EQUAL(arrived(), 1);
+    cut_close();
+}
+
+void testREASS6_TWICE(void)
+{
+    static const int again[3][3] = { { 0, 8, 1 }, { 8, 8, 1 }, { 16, 8, 0 } };
+    int k;
+
+    for (k = 0; k < 3; k++) {
+        CU_ASSERT_FATAL(cut_open());
+        cut(again[k][0], again[k][1], again[k][2]);
+        if (k != 2)
+            cut(16, 8, 0);
+        cut(again[k][0], again[k][1], again[k][2]);
+        if (k != 0)
+            cut(0, 8, 1);
+        if (k != 1)
+            cut(8, 8, 1);
+        CU_ASSERT_EQUAL(arrived(), 1);
+        CU_ASSERT_EQUAL(arrived(), 0);          /* once */
+        cut_close();
+    }
+}
+
+/* Not with the overlap, and not with the fragments that come after it. */
+void testREASS6_OVERLAP(void)
+{
+    CU_ASSERT_FATAL(cut_open());
+    cut(0, 16, 1), cut(8, 8, 1), cut(16, 8, 0);
+    CU_ASSERT_EQUAL(arrived(), 0);
+    cut(0, 16, 1), cut(16, 8, 0);
+    CU_ASSERT_EQUAL(arrived(), 0);
+    cut_close();
+}
+
+/* A last fragment in the middle; the same end twice, of two lengths. */
+void testREASS6_ENDS(void)
+{
+    CU_ASSERT_FATAL(cut_open());
+    cut(0, 8, 1), cut(16, 8, 1), cut(8, 8, 0);
+    CU_ASSERT_EQUAL(arrived(), 0);
+    cut_close();
+    CU_ASSERT_FATAL(cut_open());
+    cut(16, 8, 0), cut(16, 4, 0), cut(0, 8, 1), cut(8, 8, 1);
+    CU_ASSERT_EQUAL(arrived(), 0);
+    cut_close();
+}
+
+/* 55 fragments of 1200 bytes: the last ends at 66000. */
+void testREASS6_TOO_LONG(void)
+{
+    static struct { struct ip6_frag f; char data[1200]; } p;
+    struct sockaddr_in6 any = lo;
+    int s = socket(AF_INET6, SOCK_RAW, IPPROTO_FRAGMENT), i, sent = 0;
+
+    CU_ASSERT_FATAL(s >= 0);
+    id++;
+    for (i = 0; i < 55; i++) {
+        p.f.ip6f_nxt = IPPROTO_UDP;
+        p.f.ip6f_offlg = htons(i * 1200) | (i < 54 ? IP6F_MORE_FRAG : 0);
+        p.f.ip6f_ident = htonl(id);
+        sent += sendto(s, (char *)&p, sizeof(p), 0, (struct sockaddr *)&any, sizeof(any)) == (int)sizeof(p);
+        if (i % 25 == 24)
+            Delay(1);
+    }
+    CloseSocket(s);
+    CU_ASSERT_EQUAL(sent, 55);
+    CU_ASSERT(whole());
+}
+
 int main(void)
 {
     CU_pSuite p;
@@ -139,7 +284,12 @@ int main(void)
         !CU_add_test(p, "a datagram in fragments", testREASS6_WHOLE) ||
         !CU_add_test(p, "after more fragments than are held", testREASS6_ORPHANS) ||
         !CU_add_test(p, "between fragments of others", testREASS6_BETWEEN) ||
-        !CU_add_test(p, "after a datagram of too many", testREASS6_TOO_MANY))
+        !CU_add_test(p, "after a datagram of too many", testREASS6_TOO_MANY) ||
+        !CU_add_test(p, "fragments out of order", testREASS6_ORDER) ||
+        !CU_add_test(p, "a fragment that comes twice", testREASS6_TWICE) ||
+        !CU_add_test(p, "fragments that overlap", testREASS6_OVERLAP) ||
+        !CU_add_test(p, "fragments that disagree about the end", testREASS6_ENDS) ||
+        !CU_add_test(p, "an end past what a packet can have", testREASS6_TOO_LONG))
     {
         CU_cleanup_registry();
         CloseLibrary(SocketBase);
