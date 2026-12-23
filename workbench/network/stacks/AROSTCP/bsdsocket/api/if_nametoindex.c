@@ -68,14 +68,8 @@
 unsigned int
 __if_nametoindex(char *ifname, struct SocketBase *SocketBase)
 {
-    // int s;
-    struct ifnet *ifp;
     struct ifaddrs *ifaddrs, *ifa;
     unsigned int ni;
-
-    ifp = ifunit(ifname);
-    if(ifp)
-        return ifp->if_index;
 
     if(getifaddrs(&ifaddrs, SocketBase) < 0)
         return(0);

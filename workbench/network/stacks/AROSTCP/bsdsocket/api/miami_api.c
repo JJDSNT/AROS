@@ -263,6 +263,7 @@ AROS_LH3(APTR, MiamiPFAddHook,
 
     struct packet_filter_hook *pf = NULL;
     struct ifnet *ifp;
+    int ifindex = 0;
 
 #if defined(__AROS__)
     D(bug("[AROSTCP.MIAMI] miami_api.c: MiamiPFAddHook()\n"));
@@ -271,13 +272,24 @@ AROS_LH3(APTR, MiamiPFAddHook,
 #ifdef ENABLE_PACKET_FILTER
     DPF(__log(LOG_DEBUG, "MiamiPFAddHook(0x%p, %s) called", hook, interface);)
 
-    ifp = ifunit(interface);
-    DPF(__log(LOG_DEBUG, "ifp = 0x%pn");)
-    if(ifp) {
+    /*
+     * The hook's lock is not taken with the API's held: a hook runs under
+     * the first and may call the library. An interface that goes away in
+     * between leaves a hook that is never called.
+     */
+    if(interface != NULL) {
+        api_lock();
+        ifp = ifunit((char *)interface);
+        if(ifp)
+            ifindex = ifp->if_index;
+        api_unlock();
+    }
+    DPF(__log(LOG_DEBUG, "ifindex = %ld", (long)ifindex);)
+    if(ifindex) {
         pf = bsd_malloc(sizeof(struct packet_filter_hook), NULL, NULL);
         DPF(syslog(LOG_DEBUG, "Handle = 0x%p", pf);)
         if(pf) {
-            pf->pfil_if = ifp;
+            pf->pfil_ifindex = ifindex;
             pf->pfil_hook = hook;
             pf->pfil_hooktype = GetTagData(MIAMITAG_HOOKTYPE, MIAMICPU_M68KREG, taglist);
             /*
@@ -415,6 +427,7 @@ AROS_LH1(int, MiamiIsOnline,
 #endif
 
     DSYSCALLS(__log(LOG_DEBUG, "MiamiIsOnline(%s) called", (ULONG)(name ? name : "<NULL>"));)
+    api_lock();
     if(name && strcmp(name, "mi0")) {
         ifp = ifunit(name);
         if(ifp)
@@ -428,6 +441,7 @@ AROS_LH1(int, MiamiIsOnline,
             }
         }
     }
+    api_unlock();
     DSYSCALLS(__log(LOG_DEBUG, "MiamiIsOnline() result: %ld", online);)
     return online;
 
@@ -448,9 +462,13 @@ AROS_LH2(void, MiamiOnOffline,
     D(bug("[AROSTCP.MIAMI] miami_api.c: MiamiOnOffline()\n"));
 #endif
 
+    if(name == NULL)
+        return;
+    api_lock();
     ifp = ifunit(name);
     if(ifp)
         ifupdown(ifp, online);
+    api_unlock();
 
     AROS_LIBFUNC_EXIT
 }

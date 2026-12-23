@@ -301,7 +301,7 @@ pfil_miami_run(struct mbuf *m, struct ifnet *ifp, unsigned char type)
             pfh->pfil_link.mln_Succ;
             pfh = (struct packet_filter_hook *)pfh->pfil_link.mln_Succ) {
         DPF(kprintf("Checking handle 0x%p\n", pfh);)
-        if(pfh->pfil_if != ifp || (type == MIAMIPFBPT_IP6 && !pfh->pfil_ip6))
+        if(pfh->pfil_ifindex != ifp->if_index || (type == MIAMIPFBPT_IP6 && !pfh->pfil_ip6))
             continue;
         pfil_func = (APTR)pfh->pfil_hook->h_Entry;
         DPF(kprintf("Executing packet filter routine: 0x%p\n", pfil_func);)
