@@ -9,6 +9,10 @@
     it - the routing table holds one route for a prefix - the route goes
     to the other link, where it is still on-link.
 
+    And each link has places of its own for the prefixes, routes and
+    routers announced on it (net.inet6's fixed limits: 16, 32 and 8): more
+    than those on one link leave the other's as they are.
+
     The test sends the Router Advertisements itself, each to its
     interface's own link-local address, as cunit-net-slaac6 does, router
     lifetime 0, one Prefix Information Option (on-link, autonomous). The
@@ -249,6 +253,125 @@ static void forget(const char *prefix)
     }
 }
 
+/* A Router Advertisement on interface i from its address src (NULL: its own
+ * link-local one) with a router lifetime and preference, and one option. */
+static int send_ra_opt(int i, const struct in6_addr *src, int lifetime, int prf,
+    const void *opt, int optlen)
+{
+    u_char pkt[128];
+    struct nd_router_advert *ra = (struct nd_router_advert *)pkt;
+    struct sockaddr_in6 a;
+    int s = socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6), hops = 255, n = -1;
+
+    bzero(pkt, sizeof(pkt));
+    ra->nd_ra_type = ND_ROUTER_ADVERT;
+    ra->nd_ra_flags_reserved = prf;
+    ra->nd_ra_router_lifetime = htons(lifetime);
+    if (optlen > 0)
+        memcpy(ra + 1, opt, optlen);
+    bzero(&a, sizeof(a));
+    a.sin6_len = sizeof(a);
+    a.sin6_family = AF_INET6;
+    a.sin6_addr = src != NULL ? *src : linklocal[i];
+    a.sin6_scope_id = ifindex[i];
+    if (s >= 0 && bind(s, (struct sockaddr *)&a, sizeof(a)) == 0 &&
+            setsockopt(s, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &hops, sizeof(hops)) == 0) {
+        a.sin6_addr = linklocal[i];
+        n = sendto(s, (char *)pkt, sizeof(*ra) + optlen, 0, (struct sockaddr *)&a, sizeof(a));
+    }
+    if (s >= 0)
+        CloseSocket(s);
+    Delay(5);
+    return n == (int)sizeof(*ra) + optlen ? 0 : -1;
+}
+
+/* 2001:db8:4d54:<net + k>:: as an on-link prefix of interface i, with no
+ * address made from it, or as a route through i's router. */
+static int announce(int i, int route, int net, int k, u_int32_t lifetime)
+{
+    struct nd_opt_prefix_info pi;
+    u_char rio[16];
+    struct in6_addr p;
+
+    inet_pton(AF_INET6, "2001:db8:4d54::", &p);
+    p.s6_addr[6] = (net + k) >> 8;
+    p.s6_addr[7] = net + k;
+    lifetime = htonl(lifetime);
+    if (route) {
+        bzero(rio, sizeof(rio));
+        rio[0] = ND_OPT_ROUTE_INFO;
+        rio[1] = 2;
+        rio[2] = 64;
+        memcpy(rio + 4, &lifetime, 4);
+        memcpy(rio + 8, &p, 8);
+        return send_ra_opt(i, NULL, 0, 0, rio, sizeof(rio));
+    }
+    bzero(&pi, sizeof(pi));
+    pi.nd_opt_pi_type = ND_OPT_PREFIX_INFORMATION;
+    pi.nd_opt_pi_len = 4;
+    pi.nd_opt_pi_prefix_len = 64;
+    pi.nd_opt_pi_flags_reserved = ND_OPT_PI_FLAG_ONLINK;
+    pi.nd_opt_pi_valid_time = pi.nd_opt_pi_preferred_time = lifetime;
+    pi.nd_opt_pi_prefix = p;
+    return send_ra_opt(i, NULL, 0, 0, &pi, sizeof(pi));
+}
+
+static unsigned announced_on(int route, int net, int k)
+{
+    char dst[64];
+
+    sprintf(dst, "2001:db8:4d54:%x::1", net + k);
+    return route_ifindex_via(dst, route);
+}
+
+/* More than max on the second link: it takes no more than that; and one on
+ * the first link still finds a place. */
+static void fill(int route, int net, int max)
+{
+    int k, n = 0, sent = 0;
+
+    for (k = 0; k < max + 4; k++)
+        sent += announce(1, route, net, k, 600) == 0;
+    CU_ASSERT_EQUAL(sent, max + 4);
+    for (k = 0; k < max + 4; k++)
+        n += announced_on(route, net, k) == ifindex[1];
+    CU_ASSERT_EQUAL(announce(0, route, net + 0x100, 0, 600), 0);
+    printf("\n    %s: %d announced on %s, %d taken; then one on %s: interface %u (want %u)\n",
+           route ? "routes" : "prefixes", sent, ifname[1], n, ifname[0],
+           announced_on(route, net + 0x100, 0), ifindex[0]);
+    CU_ASSERT(n > max / 2 && n <= max);
+    CU_ASSERT_EQUAL(announced_on(route, net + 0x100, 0), ifindex[0]);
+    for (k = 0; k < max + 4; k++)
+        announce(1, route, net, k, 0);
+    announce(0, route, net + 0x100, 0, 0);
+    Delay(2 * TICKS_PER_SECOND);
+}
+
+/* fe80::4d54:a0 + k added to the second interface, or deleted. */
+static int alias(int k, int add, struct in6_addr *a)
+{
+    struct in6_aliasreq ra;
+    struct in6_ifreq r;
+    int s = socket(AF_INET6, SOCK_DGRAM, 0), i, n;
+
+    inet_pton(AF_INET6, "fe80::4d54:a0", a);
+    a->s6_addr[15] += k;
+    bzero(&ra, sizeof(ra));
+    bzero(&r, sizeof(r));
+    strncpy(ra.ifra_name, ifname[1], sizeof(ra.ifra_name) - 1);
+    strncpy(r.ifr_name, ifname[1], sizeof(r.ifr_name) - 1);
+    ra.ifra_addr.sin6_len = ra.ifra_prefixmask.sin6_len = sizeof(struct sockaddr_in6);
+    ra.ifra_addr.sin6_family = ra.ifra_prefixmask.sin6_family = AF_INET6;
+    ra.ifra_addr.sin6_addr = *a;
+    for (i = 0; i < 8; i++)
+        ra.ifra_prefixmask.sin6_addr.s6_addr[i] = 0xff;
+    ra.ifra_lifetime.ia6t_vltime = ra.ifra_lifetime.ia6t_pltime = 0xffffffffU;
+    r.ifr_ifru.ifru_addr = ra.ifra_addr;
+    n = add ? IoctlSocket(s, SIOCAIFADDR_IN6, (char *)&ra) : IoctlSocket(s, SIOCDIFADDR_IN6, (char *)&r);
+    CloseSocket(s);
+    return n;
+}
+
 int init_suite(void) { return (SocketBase != NULL) ? 0 : -1; }
 int clean_suite(void) { return 0; }
 
@@ -310,6 +433,52 @@ void testPREFIX6IF_GATEWAY_ZONE(void)
     printf("\n");
 }
 
+void testPREFIX6IF_PREFIXES_APART(void)
+{
+    NEED_IF();
+    fill(0, 0x1000, 16);
+}
+
+void testPREFIX6IF_ROUTES_APART(void)
+{
+    NEED_IF();
+    fill(1, 0x2000, 32);
+}
+
+/* Eight routers on the second link, which is all it can have, and a more
+ * preferred one on the first: that is the default router. */
+void testPREFIX6IF_ROUTERS_APART(void)
+{
+    struct in6_addr a[8];
+    unsigned got;
+    int k, n = 0;
+
+    NEED_IF();
+    if (route_ifindex_via("2001:db8:ffff::1", 1) != 0) {
+        CU_PASS("the machine has a default router - skipping");
+        return;
+    }
+    for (k = 0; k < 8; k++)
+        n += alias(k, 1, &a[k]) == 0;
+    CU_ASSERT_EQUAL(n, 8);
+    Delay(3 * TICKS_PER_SECOND);        /* duplicate address detection */
+    for (k = n = 0; k < 8; k++)
+        n += send_ra_opt(1, &a[k], 600, 0, NULL, 0) == 0;
+    CU_ASSERT_EQUAL(n, 8);
+    CU_ASSERT_EQUAL(route_ifindex_via("2001:db8:ffff::1", 1), ifindex[1]);
+    CU_ASSERT_EQUAL(send_ra_opt(0, NULL, 600, 0x08, NULL, 0), 0);
+    got = route_ifindex_via("2001:db8:ffff::1", 1);
+    printf("\n    8 routers on %s, a preferred one on %s: default route by interface %u (want %u)\n",
+           ifname[1], ifname[0], got, ifindex[0]);
+    CU_ASSERT_EQUAL(got, ifindex[0]);
+    send_ra_opt(0, NULL, 0, 0, NULL, 0);
+    for (k = 0; k < 8; k++) {
+        send_ra_opt(1, &a[k], 0, 0, NULL, 0);
+        alias(k, 0, &a[k]);
+    }
+    CU_ASSERT_EQUAL(route_ifindex_via("2001:db8:ffff::1", 1), 0);
+}
+
 int main(int argc, char **argv)
 {
     CU_pSuite p;
@@ -347,7 +516,10 @@ int main(int argc, char **argv)
         !CU_add_test(p, "a prefix of the second link is on-link there", testPREFIX6IF_SECOND_LINK) ||
         !CU_add_test(p, "the lifetime on one link does not end it on the other", testPREFIX6IF_LIFETIMES_APART) ||
         !CU_add_test(p, "the route goes to the link where it is still on-link", testPREFIX6IF_HANDOVER) ||
-        !CU_add_test(p, "a route through a router goes by the router's zone", testPREFIX6IF_GATEWAY_ZONE))
+        !CU_add_test(p, "a route through a router goes by the router's zone", testPREFIX6IF_GATEWAY_ZONE) ||
+        !CU_add_test(p, "one link's prefixes leave another's their places", testPREFIX6IF_PREFIXES_APART) ||
+        !CU_add_test(p, "one link's routes leave another's their places", testPREFIX6IF_ROUTES_APART) ||
+        !CU_add_test(p, "one link's routers leave another's their places", testPREFIX6IF_ROUTERS_APART))
     {
         CU_cleanup_registry();
         CloseLibrary(SocketBase);

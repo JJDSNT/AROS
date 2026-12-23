@@ -33,6 +33,7 @@
 #include <sys/errno.h>
 #include <sys/kernel.h>
 #include <sys/synch.h>
+#include <sys/syslog.h>
 
 #include <net/if.h>
 #include <net/if_dl.h>
@@ -157,6 +158,26 @@ nd6_router_route(int cmd, struct in6_addr *prefix, int plen,
     return error;
 }
 
+/*
+ * What a router on ifp announced finds no place: each link has its own
+ * limits (ND6_MAX_*), so what one is sent takes nothing from the others.
+ * Said in the log, once a minute at most: any host can send them.
+ */
+static void
+nd6_refused(const struct ifnet *ifp, const char *what, int max)
+{
+    static long last;
+    struct timeval tv;
+
+    nd6stat.nd6s_ra_refused++;
+    GetUpTime(&tv);
+    if(last != 0 && tv.tv_sec - last < 60)
+        return;
+    last = tv.tv_sec;
+    log(LOG_WARNING, "nd6: %s%d: more than %d %s announced, ignored\n",
+        ifp->if_name, ifp->if_unit, max, what);
+}
+
 /* Routes learned from Route Information Options, one per (prefix, router) */
 static struct nd_route_info *nd6_rtinfolist = NULL;
 
@@ -203,9 +224,12 @@ defrouter_insert(struct in6_addr *addr, struct ifnet *ifp,
     }
 
     for(dr = nd6_defrtrlist; dr; dr = dr->next)
-        count++;
-    if(count >= ND6_MAX_DEFROUTERS)
-        return NULL;	/* too many */
+        if(dr->ifp == ifp)
+            count++;
+    if(count >= ND6_MAX_DEFROUTERS) {
+        nd6_refused(ifp, "default routers", ND6_MAX_DEFROUTERS);
+        return NULL;
+    }
 
     MALLOC(dr, struct nd_defrouter *, sizeof(*dr), M_PCB, M_NOWAIT);
     if(dr == NULL)
@@ -444,13 +468,18 @@ rtinfo_update(struct in6_addr *prefix, int plen, struct in6_addr *router,
                 IN6_ARE_ADDR_EQUAL(&ri->prefix, prefix) &&
                 IN6_ARE_ADDR_EQUAL(&ri->rtaddr, router))
             break;
-        count++;
+        if(ri->ifp == ifp)
+            count++;
     }
     if(ri == NULL) {
         struct nd_route_info **pp;
 
-        if(lifetime == 0 || count >= ND6_MAX_RTINFO)
+        if(lifetime == 0)
             return;
+        if(count >= ND6_MAX_RTINFO) {
+            nd6_refused(ifp, "routes", ND6_MAX_RTINFO);
+            return;
+        }
         MALLOC(ri, struct nd_route_info *, sizeof(*ri), M_PCB, M_NOWAIT);
         if(ri == NULL)
             return;
@@ -704,13 +733,16 @@ nd6_prefix_add(struct ifnet *ifp, struct nd_opt_prefix_info *pi)
         return pr;
     }
 
-    /* count existing */
+    /* count the link's */
     {
         int count = 0;
         for(pr = nd6_prefixlist; pr; pr = pr->next)
-            count++;
-        if(count >= ND6_MAX_PREFIXES)
+            if(pr->ndpr_ifp == ifp)
+                count++;
+        if(count >= ND6_MAX_PREFIXES) {
+            nd6_refused(ifp, "prefixes", ND6_MAX_PREFIXES);
             return NULL;
+        }
     }
 
     MALLOC(pr, struct nd_prefix *, sizeof(*pr), M_PCB, M_NOWAIT);
