@@ -40,6 +40,7 @@
 #include <api/amiga_api.h>
 #include <api/ifaddrs.h>
 #include <string.h>
+#include <errno.h>
 
 #include "miami_api.h"
 
@@ -119,8 +120,10 @@ AROS_LH0(struct if_nameindex *, if_nameindex,
      */
     cp = bsd_malloc((ni + 1) * sizeof(struct if_nameindex) + nbytes, NULL, NULL);
     ifni = (struct if_nameindex *)cp;
-    if(ifni == NULL)
+    if(ifni == NULL) {
+        writeErrnoValue(MiamiBase->_SocketBase, ENOMEM);
         goto out;
+    }
     cp += (ni + 1) * sizeof(struct if_nameindex);
 
     /*

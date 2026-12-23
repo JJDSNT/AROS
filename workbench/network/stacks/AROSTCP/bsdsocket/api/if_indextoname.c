@@ -75,7 +75,6 @@ AROS_LH2(char *, if_indextoname,
     AROS_LIBFUNC_INIT
 
     struct ifaddrs *ifaddrs, *ifa;
-    int error = 0;
 
     if(getifaddrs(&ifaddrs, MiamiBase->_SocketBase) < 0)
         return(NULL);	/* getifaddrs properly set errno */
@@ -88,7 +87,7 @@ AROS_LH2(char *, if_indextoname,
     }
 
     if(ifa == NULL) {
-        error = ENXIO;
+        writeErrnoValue(MiamiBase->_SocketBase, ENXIO);
         ifname = NULL;
     } else {
         size_t nlen = strnlen(ifa->ifa_name, IFNAMSIZ - 1);
@@ -97,8 +96,6 @@ AROS_LH2(char *, if_indextoname,
     }
 
     freeifaddrs(ifaddrs);
-
-    writeErrnoValue(MiamiBase->_SocketBase, error);
     return(ifname);
 
     AROS_LIBFUNC_EXIT
