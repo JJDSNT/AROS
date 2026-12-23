@@ -97,7 +97,7 @@ sysctl_rtable(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp)
         return (EOPNOTSUPP);
     if(newp)
         return (EPERM);
-    if(oldlenp == NULL || name[1] < 0 || name[1] > AF_MAX)
+    if(name[1] < 0 || name[1] > AF_MAX)
         return (EINVAL);
     return (sysctl_iflist(name[1], name[3], oldp, oldlenp));
 }

@@ -142,7 +142,7 @@ void testRTIFLIST_NAMES(void)
     CU_ASSERT_EQUAL(MiamiSysCtl(name, 5, buf.b, &len, NULL, 0, 0), EISDIR);
     CU_ASSERT_EQUAL(MiamiSysCtl(name, 7, buf.b, &len, NULL, 0, 0), ENOTDIR);
     CU_ASSERT_EQUAL(MiamiSysCtl(name, 6, buf.b, &len, &one, sizeof(one), 0), EPERM);
-    CU_ASSERT_EQUAL(MiamiSysCtl(name, 6, buf.b, NULL, NULL, 0, 0), EINVAL);
+    CU_ASSERT_EQUAL(MiamiSysCtl(name, 6, buf.b, NULL, NULL, 0, 0), ENOMEM);
     CU_ASSERT_EQUAL(iflist(-1, 0, buf.b, &len), EINVAL);
     CU_ASSERT_EQUAL(iflist(AF_MAX + 1, 0, buf.b, &len), EINVAL);
     name[4] = NET_RT_DUMP;
