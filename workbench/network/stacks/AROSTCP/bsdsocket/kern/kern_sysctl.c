@@ -10,8 +10,9 @@
  * modules register with their sysctl names (net/netmodule.h: IPv4's
  * net.inet.ip, the transports' net.inet.tcp and net.inet.udp, a loaded
  * module's) into the net MIB subtree.  This is deliberately a small MIB, not
- * a general kernel sysctl: there is no CTL_KERN/CTL_HW tree and no PF_ROUTE
- * table dump.  Built only when ENABLE_SYSCTL is defined.
+ * a general kernel sysctl: there is no CTL_KERN/CTL_HW tree, and of PF_ROUTE
+ * only the list of interfaces and addresses (NET_RT_IFLIST), not the table
+ * dump.  Built only when ENABLE_SYSCTL is defined.
  */
 
 #include <conf.h>
@@ -82,6 +83,25 @@ sysctl_rdstruct(void *oldp, size_t *oldlenp, void *newp, void *sp, int len)
     return (0);
 }
 
+extern int sysctl_iflist(int af, int index, void *oldp, size_t *oldlenp);
+
+/*
+ * net.route.0.<address family>.<what>.<argument>, read only
+ */
+static int
+sysctl_rtable(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp)
+{
+    if(namelen != 4)
+        return (namelen < 4 ? EISDIR : ENOTDIR);
+    if(name[2] != NET_RT_IFLIST)
+        return (EOPNOTSUPP);
+    if(newp)
+        return (EPERM);
+    if(oldlenp == NULL || name[1] < 0 || name[1] > AF_MAX)
+        return (EINVAL);
+    return (sysctl_iflist(name[1], name[3], oldp, oldlenp));
+}
+
 /*
  * net.<family>.<protocol>.<id>
  *
@@ -104,6 +124,8 @@ net_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp,
     /* Need at least {family, protocol}. */
     if(namelen < 2)
         return (EISDIR);
+    if(name[0] == PF_ROUTE)
+        return (sysctl_rtable(name + 1, namelen - 1, oldp, oldlenp, newp));
 
     nv = netvar_find_mib(name[0], name[1], namelen == 3 ? name[2] : -1, &known);
     if(!known)

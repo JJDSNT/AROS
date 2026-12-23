@@ -1166,7 +1166,10 @@ the same order; what does not fit is left out and nothing says so, as on BSD, so
 with a larger one until there is room to spare. Inside the stack `getifaddrs()`
 (`api/getifaddrs.c`) returns it whole in one allocation, each entry with its flags, netmask and
 broadcast or destination address; `if_nameindex()` and its like use it. A new list of addresses is
-to be made from that one, not from another walk.
+to be made from that one, not from another walk. Programs get it with `MiamiSysCtl()`, name
+`{ CTL_NET, PF_ROUTE, 0, family, NET_RT_IFLIST, index }`, in the BSDs' messages (`sysctl_iflist()`):
+`RTM_IFINFO` for an interface, `RTM_NEWADDR` for each address, link-local ones with their zone.
+Nothing is left out there without `ENOMEM`. The other `NET_RT_` requests are not answered.
 
 - **Routing** uses the classic BSD radix tree (`radix.c`) with `route.c` (`rtalloc`/`rtrequest`/
   `rtfree` reference counting) and the `PF_ROUTE` socket interface (`rtsock.c`).

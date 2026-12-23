@@ -35,7 +35,9 @@ struct ifaddrs {
 	struct sockaddr	*ifa_addr;
 	struct sockaddr	*ifa_netmask;
 	struct sockaddr	*ifa_dstaddr;
-	void		*ifa_data;
+	void		*ifa_data;	/* struct if_data, with an AF_LINK address */
+	int		 ifa_addrflags;	/* struct ifaddr's ifa_flags */
+	int		 ifa_metric;	/* and its ifa_metric */
 };
 
 /*
@@ -57,6 +59,7 @@ struct ifmaddrs {
 
 __BEGIN_DECLS
 extern int getifaddrs(struct ifaddrs **, struct SocketBase *);
+extern int if_getaddrs(struct ifaddrs **);	/* API lock held; an errno value */
 extern void freeifaddrs(struct ifaddrs *);
 extern int getifmaddrs(struct ifmaddrs **, struct SocketBase *);
 extern void freeifmaddrs(struct ifmaddrs *);
