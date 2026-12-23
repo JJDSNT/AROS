@@ -30,7 +30,7 @@ void if_qflush(register struct ifqueue * ifq);
 
 void if_slowtimo(void);
 
-struct ifnet * ifunit(register char * name);
+struct ifnet * ifunit(const char * name);
 
 int ifioctl(struct socket * so,
             long cmd,

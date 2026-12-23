@@ -91,7 +91,7 @@ void link_rtrequest(int, struct rtentry *, struct sockaddr *);
 void if_down(register struct ifnet *);
 void if_qflush(register struct ifqueue *);
 void if_slowtimo(void);
-struct ifnet *ifunit(register char *);
+struct ifnet *ifunit(const char *);
 int ifioctl(struct socket *, long, caddr_t);
 int ifconf(int, caddr_t);
 
@@ -575,15 +575,20 @@ if_slowtimo()
 /*
  * Map interface name to
  * interface structure pointer.
+ *
+ * The caller is inside an API call (the fence held shared, api_lock() or
+ * ObtainSyscallSemaphore()) or is the stack's side with the fence, and stays
+ * so for as long as it uses the pointer: a reload of the configuration
+ * frees interfaces. What is to be kept longer is the index (if_index),
+ * which no other interface ever gets.
  */
 struct ifnet *
-ifunit(char *name)
+ifunit(const char *name)
 {
     register struct ifnet *ifp;
-    register char *cp;
+    register const char *cp;
     int unit;
     unsigned len;
-    char *ep, c;
 
     for(cp = name; cp < name + IFNAMSIZ && *cp; cp++)
         if(*cp >= '0' && *cp <= '9')
@@ -596,25 +601,19 @@ ifunit(char *name)
      */
     if(cp == name + IFNAMSIZ)
         return ((struct ifnet *)0);
-    /*
-     * Save first char of unit (or the terminating null), and a pointer
-     * to it, so we can put a null there to avoid matching initial
-     * substrings of interface names.
-     */
-    len = cp - name + 1;
-    c = *cp;
-    ep = cp;
+    /* The name is the caller's, and other tasks may be reading it: it is
+     * not written to. */
+    len = cp - name;
     for(unit = 0; *cp >= '0' && *cp <= '9';)
         unit = unit * 10 + *cp++ - '0';
-    *ep = 0;
 
     for(ifp = ifnet; ifp; ifp = ifp->if_next) {
-        if(bcmp(ifp->if_name, name, len))
+        /* the whole of its name, not only the beginning */
+        if(strncmp(ifp->if_name, name, len) || ifp->if_name[len] != '\0')
             continue;
         if(unit == ifp->if_unit)
             break;
     }
-    *ep = c;
     return (ifp);
 }
 

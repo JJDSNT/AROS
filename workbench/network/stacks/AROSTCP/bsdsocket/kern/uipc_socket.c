@@ -113,7 +113,7 @@
 #include <netinet/ip.h>
 #include <netinet/in_pcb.h>
 
-extern struct ifnet *ifunit(register char *);
+extern struct ifnet *ifunit(const char *);
 
 #ifndef SO_EVENTMASK
 #define SO_EVENTMASK	0x2001
