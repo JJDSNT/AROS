@@ -170,13 +170,6 @@ frag6_input(struct mbuf *m, int off)
         return NULL;
     }
 
-    /* limit total fragments in system */
-    if(ip6_nfrags >= IP6_MAXFRAGS) {
-        ip6stat.ip6s_fragoverflow++;
-        m_freem(m);
-        return NULL;
-    }
-
     s = splimp();
 
     /* find existing reassembly queue */
@@ -185,6 +178,26 @@ frag6_input(struct mbuf *m, int off)
            IN6_ARE_ADDR_EQUAL(&q6->ip6q_src, &ip6->ip6_src) &&
            IN6_ARE_ADDR_EQUAL(&q6->ip6q_dst, &ip6->ip6_dst))
             break;
+    }
+
+    /*
+     * Room for one more: the oldest of the other datagrams that wait for
+     * the rest of theirs is given up. Refused instead, a few fragments
+     * whose rest never comes would stop all reassembly until their time is
+     * over. A datagram that has all the fragments to itself and is not whole
+     * is given up too.
+     */
+    while(ip6_nfrags >= IP6_MAXFRAGS) {
+        struct ip6q *oldest = ip6q.prev;
+
+        ip6stat.ip6s_fragoverflow++;
+        if(oldest == q6 && (oldest = q6->prev) == &ip6q) {
+            frag6_freef(q6);
+            splx(s);
+            m_freem(m);
+            return NULL;
+        }
+        frag6_freef(oldest);
     }
 
     if(q6 == &ip6q) {
