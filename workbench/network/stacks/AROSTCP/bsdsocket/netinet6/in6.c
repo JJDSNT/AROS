@@ -182,6 +182,20 @@ in6_control_locked(struct socket *so, int cmd, caddr_t data, struct ifnet *ifp)
     case SIOCGIFNETMASK_IN6:
         if(ia == NULL)
             return EADDRNOTAVAIL;
+        /*
+         * One of the interface's addresses names that one; anything else -
+         * nothing, or what an earlier request left there - the first, as
+         * in_control() does. (KAME refuses an address it does not have.)
+         */
+        if(ifr->ifr_ifru.ifru_addr.sin6_family == AF_INET6) {
+            for(oia = ia; oia; oia = oia->ia_next)
+                if(oia->ia6_ifp == ifp &&
+                        IN6_ARE_ADDR_EQUAL(&oia->ia_addr.sin6_addr,
+                                           &ifr->ifr_ifru.ifru_addr.sin6_addr)) {
+                    ia = oia;
+                    break;
+                }
+        }
         break;
 
     case SIOCGIFAFLAG_IN6:
@@ -208,6 +222,8 @@ in6_control_locked(struct socket *so, int cmd, caddr_t data, struct ifnet *ifp)
         break;
 
     case SIOCGIFDSTADDR_IN6:
+        if((ifp->if_flags & IFF_POINTOPOINT) == 0)
+            return EINVAL;
         ifr->ifr_ifru.ifru_dstaddr = ia->ia_dstaddr;
         break;
 

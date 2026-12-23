@@ -33,6 +33,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-hostname \
     cunit-net-icmp6err \
     cunit-net-ifalias \
+    cunit-net-ifalias6 \
     cunit-net-iflist \
     cunit-net-inet6 \
     cunit-net-keepalive \
