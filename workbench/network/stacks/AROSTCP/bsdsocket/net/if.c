@@ -635,8 +635,14 @@ caddr_t data;
 
     switch(cmd) {
 
-    case SIOCGIFCONF:
-        return (ifconf(cmd, data));
+    case SIOCGIFCONF: {
+        /* the stack's task takes addresses off the lists, and frees them, at spl */
+        spl_t s = splimp();
+        int err = ifconf(cmd, data);
+
+        splx(s);
+        return (err);
+    }
 
 #if INET6
     case SIOCGLIFADDR:
@@ -871,7 +877,8 @@ caddr_t data;
 #ifndef AMITCP
     ep = ifr.ifr_name + sizeof(ifr.ifr_name) - 2;
 #endif
-    for(; space > sizeof(ifr) && ifp; ifp = ifp->if_next) {
+    /* An entry goes in whole or ends the list; ifc_len is what went in. */
+    for(; ifp; ifp = ifp->if_next) {
         register struct ifaddr *ifa;
         register char *cp;
 #ifdef AMITCP
@@ -892,12 +899,17 @@ caddr_t data;
         *cp = '\0';
 #endif
         if((ifa = ifp->if_addrlist) == 0) {
+            if(space < (int)sizeof(ifr))
+                goto full;
             aligned_bzero_const((caddr_t)&ifr.ifr_addr, sizeof(ifr.ifr_addr));
             bcopy(&ifr, ifrp, sizeof(ifr));
             space -= sizeof(ifr), ifrp++;
         } else
-            for(; space > sizeof(ifr) && ifa; ifa = ifa->ifa_next) {
+            for(; ifa; ifa = ifa->ifa_next) {
                 register struct sockaddr *sa = ifa->ifa_addr;
+
+                if(space < (int)sizeof(ifr))
+                    goto full;
 #ifdef COMPAT_43
                 if(cmd == OSIOCGIFCONF) {
                     struct osockaddr *osa =
@@ -917,9 +929,9 @@ caddr_t data;
                         unsigned int padlen =
                                 (sa->sa_len + sizeof(u_long) - 1) &
                                 ~(sizeof(u_long) - 1);
+                        if(space < (int)(sizeof(ifr) + padlen - sizeof(*sa)))
+                            goto full;
                         space -= padlen - sizeof(*sa);
-                        if(space < sizeof(ifr))
-                            break;
 #ifdef AMITCP
                         aligned_bcopy_const((caddr_t)&ifr,
                                             (caddr_t)ifrp,
@@ -949,6 +961,7 @@ caddr_t data;
                 space -= sizeof(ifr);
             }
     }
+full:
     ifc->ifc_len -= space;
     return (error);
 }
