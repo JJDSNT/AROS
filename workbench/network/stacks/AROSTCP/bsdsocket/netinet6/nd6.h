@@ -30,7 +30,7 @@
 #define ND6_MIN_RANDOM_FACTOR		500	/* ms */
 #define ND6_MAX_RANDOM_FACTOR		1500	/* ms */
 
-/* Limits */
+/* Limits, for each interface */
 #define ND6_MAX_DEFROUTERS	8	/* max tracked default routers */
 #define ND6_MAX_RTINFO		32	/* max tracked (prefix, router) routes, RFC 4191 */
 #define ND6_MAX_PREFIXES	16	/* max tracked prefixes */
@@ -207,6 +207,7 @@ struct nd6stat {
 	u_long nd6s_nbr_reused;		/* cache full: an idle entry taken over */
 	u_long nd6s_nbr_full;		/* cache full: no entry made */
 	u_long nd6s_nbr_nomem;		/* no memory for an entry */
+	u_long nd6s_ra_refused;		/* announced past ND6_MAX_*: not taken */
 };
 
 /* nd_opts union for option parsing (RFC 4861 §4.6) */
