@@ -596,8 +596,16 @@ skip_sack:
             m->m_len += len;
         } else {
             m->m_next = m_copy(so->so_snd.sb_mb, off, (int) len);
-            if(m->m_next == 0)
-                len = 0;
+            if(m->m_next == 0) {
+                /*
+                 * Not a segment without its data (len = 0, as in Net/2):
+                 * with a FIN in it the peer took the stream for ended,
+                 * short of this data.
+                 */
+                (void) m_free(m);
+                error = ENOBUFS;
+                goto out;
+            }
         }
 #endif
         /*
@@ -855,6 +863,18 @@ out:
                 tp->t_flags |= TF_DELACK;
             } else {
                 tcp_quench(tp->t_inpcb, 0);
+                /*
+                 * With nothing in flight no ACK is coming to try again
+                 * on, and the segment did not get to where the timer is
+                 * set: the connection stood still (FreeBSD sets it here
+                 * too).
+                 */
+                if(tp->t_timer[TCPT_REXMT] == 0 &&
+                        tp->t_timer[TCPT_PERSIST] == 0) {
+                    tp->t_flagsext &= ~TF_PTO;  /* the RTO, not a probe */
+                    tp->t_timer[TCPT_REXMT] = TCPT_REXMT_ARM(tp);
+                    TCP_UTO_START(tp);
+                }
             }
             return (0);
         }
