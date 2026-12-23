@@ -421,7 +421,16 @@ struct inetfamily {
      * NULL.
      */
     void      (*inf_pcbifgone)(struct inpcb *, const struct ifnet *ifp);
+
+    /*
+     * The MTU of ifp's link for this family, where that can be less than
+     * the interface's (IPv6: a router announces it). NULL: if_mtu.
+     */
+    u_int32_t (*inf_linkmtu)(const struct ifnet *ifp);
 };
+
+#define INF_LINKMTU(inf, ifp) \
+    ((inf)->inf_linkmtu != NULL ? (*(inf)->inf_linkmtu)(ifp) : (ifp)->if_mtu)
 
 #define INETFAMILY_MAX  4       /* families at one time */
 

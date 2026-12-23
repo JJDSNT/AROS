@@ -1018,7 +1018,7 @@ tcp_setmtu(struct tcpcb *tp, u_int32_t mtu)
         if(rt == NULL)
             return 0;
         mtu = rt->rt_rmx.rmx_mtu ? rt->rt_rmx.rmx_mtu :
-              rt->rt_ifp ? rt->rt_ifp->if_mtu : 0;
+              rt->rt_ifp ? INF_LINKMTU(inf, rt->rt_ifp) : 0;
     }
     mss = (int)mtu - hdrs;
     if(mss < TCP_MSS_FLOOR) {

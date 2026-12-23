@@ -35,6 +35,7 @@
 #include <netinet/in_pcb.h>
 #include <netinet/in_var.h>
 #include <netinet6/in6_var.h>
+#include <netinet6/nd6.h>
 #include <netinet/inetfamily.h>
 #include <netinet/icmp6.h>
 
@@ -253,9 +254,9 @@ in6_mtu(const void *faddr, const struct ifnet *zone)
     if(rt != NULL && rt->rt_rmx.rmx_mtu)
         mtu = rt->rt_rmx.rmx_mtu;
     else if(zone != NULL)
-        mtu = zone->if_mtu;
+        mtu = nd6_linkmtu(zone);
     else if(rt != NULL)
-        mtu = rt->rt_ifp->if_mtu;
+        mtu = nd6_linkmtu(rt->rt_ifp);
     else
         mtu = tcp_v6mssdflt + sizeof(struct ip6_hdr) + sizeof(struct tcphdr);
     if(rt != NULL)
@@ -335,6 +336,7 @@ const struct inetfamily in6_family = {
     .inf_addr_multicast = in6_addr_multicast,
     .inf_acceptok       = in6_acceptok,
     .inf_mtu            = in6_mtu,
+    .inf_linkmtu        = nd6_linkmtu,
     .inf_pcbroute       = in6_pcbroute,
 
     /* PCB layer (netinet6/in6_family_pcb.c) */

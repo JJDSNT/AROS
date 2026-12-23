@@ -204,7 +204,7 @@ ip6_pathmtu(const struct inpcb *inp)
             rtfree(rt);
         return 0;
     }
-    mtu = ifp->if_mtu;
+    mtu = nd6_linkmtu(ifp);
     if(rt != NULL) {
         if(rt->rt_rmx.rmx_mtu != 0 && rt->rt_rmx.rmx_mtu < mtu)
             mtu = rt->rt_rmx.rmx_mtu;
@@ -235,7 +235,7 @@ ip6_output(void *args, ...)
     struct sockaddr_in6 *dst;
     struct rtentry *rt = NULL;
     int error = 0;
-    int mtu, flags;
+    int mtu, linkmtu, flags;
     struct inpcb *inp;
     spl_t s;
 
@@ -419,7 +419,7 @@ multicast_output:
         ip6 = mtod(m, struct ip6_hdr *);
     }
 
-    mtu = ifp->if_mtu;
+    mtu = linkmtu = (int)nd6_linkmtu(ifp);
     /*
      * Honour a path MTU discovered via ICMPv6 Packet Too Big (RFC 8201),
      * recorded on the route by icmp6_update_pmtu().  Never exceed the link MTU.
@@ -437,7 +437,7 @@ multicast_output:
      * message for a socket that asked. As KAME and FreeBSD.
      */
     if((flags & IPV6_OUT_DONTFRAG) && m->m_pkthdr.len > mtu) {
-        if(m->m_pkthdr.len > (int)ifp->if_mtu) {
+        if(m->m_pkthdr.len > linkmtu) {
             ip6stat.ip6s_cantfrag++;
             if(inp != NULL) {
                 struct sockaddr_in6 d6;

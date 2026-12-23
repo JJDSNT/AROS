@@ -41,6 +41,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-inet6 \
     cunit-net-iovec \
     cunit-net-keepalive \
+    cunit-net-linkmtu6 \
     cunit-net-localhost \
     cunit-net-mcast6 \
     cunit-net-mcast6if \

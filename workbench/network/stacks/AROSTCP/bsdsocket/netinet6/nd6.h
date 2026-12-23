@@ -105,8 +105,7 @@ void nd6_hold_send(struct llinfo_nd6 *, struct ifnet *, struct sockaddr *);
 struct nd_ifinfo {
 	struct nd_ifinfo *next;
 	struct ifnet *ifp;
-	u_int32_t linkmtu;		/* LinkMTU from RA, 0 = if_mtu */
-	u_int32_t maxmtu;		/* max MTU for this interface */
+	u_int32_t linkmtu;		/* LinkMTU from RA, 0 = if_mtu: nd6_linkmtu() */
 	u_int32_t basereachable;	/* BaseReachableTime (ms) */
 	u_int32_t reachable;		/* Reachable Time (computed, ms) */
 	u_int32_t retrans;		/* Retrans Timer (ms) */
@@ -278,7 +277,7 @@ struct nfc_llinfo_rows;
 int  nd6_llinfo_rtmsg(struct nfc_llinfo_rtmsg *);    /* NFC_LLINFO_RTMSG */
 void nd6_llinfo_rows(struct nfc_llinfo_rows *);      /* NFC_LLINFO_ROWS */
 void nd6_ifaddr_gone(struct ifnet *, const struct in6_addr *);
-void nd6_setmtu(struct ifnet *);
+u_int32_t nd6_linkmtu(const struct ifnet *);
 void nd6_timer(void *);
 void nd6_nud_hint(struct ifnet *, const struct in6_addr *);
 int  nd6_resolve(struct ifnet *, struct mbuf *, struct sockaddr *, u_char *);

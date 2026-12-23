@@ -18,7 +18,7 @@
  *   - Neighbor Unreachability Detection (NUD) timer
  *   - Per-interface ND state (nd6_ifattach, nd6_ifinfo)
  *   - Routing table hooks (nd6_rtrequest)
- *   - Interface helpers (nd6_ifptomac, nd6_setmtu, nd6_ioctl)
+ *   - Interface helpers (nd6_ifptomac, nd6_linkmtu, nd6_ioctl)
  *
  * NS/NA handling is in nd6_nbr.c; RS/RA/redirect in nd6_rtr.c.
  */
@@ -308,7 +308,6 @@ nd6_ifattach(struct ifnet *ifp)
     ndi->reachable     = ND6_REACHABLE_TIME;
     ndi->retrans       = ND6_RETRANS_TIMER;
     ndi->chlim         = 64;
-    ndi->maxmtu        = ifp->if_mtu;
     ndi->flags         = ND6_IFF_PERFORMNUD | ND6_IFF_ACCEPT_RTADV |
                          ND6_IFF_AUTO_LINKLOCAL;
     /* the neighbours it has already were counted with those of no state */
@@ -1226,14 +1225,17 @@ nd6_rtrequest(int req, struct rtentry *rt, struct sockaddr *sa)
  * ================================================================== */
 
 /* ------------------------------------------------------------------
- * nd6_setmtu - update link MTU from RA option.
+ * nd6_linkmtu - the MTU of the link for IPv6 (RFC 4861 section 6.3.2):
+ * what a router announced for it, never more than the interface's own,
+ * which stays as it is: it is IPv4's too. As FreeBSD's IN6_LINKMTU().
  * ------------------------------------------------------------------ */
-void
-nd6_setmtu(struct ifnet *ifp)
+u_int32_t
+nd6_linkmtu(const struct ifnet *ifp)
 {
-    struct nd_ifinfo *ndi = nd6_ifinfo(ifp);
-    if(ndi && ndi->linkmtu > 0 && ndi->linkmtu <= ifp->if_mtu)
-        ifp->if_mtu = ndi->linkmtu;
+    const struct nd_ifinfo *ndi = nd6_ifinfo(ifp);
+
+    return ndi != NULL && ndi->linkmtu != 0 && ndi->linkmtu < ifp->if_mtu ?
+           ndi->linkmtu : ifp->if_mtu;
 }
 
 /* ------------------------------------------------------------------
