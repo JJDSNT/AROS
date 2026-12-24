@@ -332,7 +332,7 @@ in6_rawoutput(struct mbuf *m, struct inpcb *inp, const void *laddr, const void *
                         : IP6_DEFAULT_MULTICAST_HLIM;
     else
         ip6->ip6_hlim = (inp->in6p_hops >= 0) ? (u_int8_t)inp->in6p_hops
-                        : (u_int8_t)ip6_defhlim;
+                        : 0;  /* the link's: ip6_output() */
 
     if(cksumoff >= 0) {
         u_int16_t sum = 0;

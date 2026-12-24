@@ -1292,14 +1292,12 @@ nd6_ra_input(struct mbuf *m, int off, int icmp6len)
     ndi = nd6_ifinfo(ifp);
 
     /* update hop limit (RFC 4861 §6.3.4 step 1) */
-    if(nd_ra->nd_ra_curhoplimit) {
-        if(ndi)
-            ndi->chlim = nd_ra->nd_ra_curhoplimit;
-        ip6_defhlim = nd_ra->nd_ra_curhoplimit;
-    }
+    if(nd_ra->nd_ra_curhoplimit && ndi)
+        ndi->chlim = nd_ra->nd_ra_curhoplimit;
 
     /* update reachable time (RFC 4861 §6.3.4 step 2) */
-    if(ntohl(nd_ra->nd_ra_reachable) != 0 && ndi) {
+    if(ntohl(nd_ra->nd_ra_reachable) != 0 && ndi &&
+            ntohl(nd_ra->nd_ra_reachable) <= ND6_MAX_REACHABLE_TIME) {
         ndi->basereachable = ntohl(nd_ra->nd_ra_reachable);
         ndi->reachable = ndi->basereachable;
     }

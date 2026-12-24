@@ -519,7 +519,7 @@ icmp6_error(struct mbuf *m, int type, int code, int param)
     bzero(nip6, sizeof(*nip6));
     nip6->ip6_vfc  = IPV6_VERSION;
     nip6->ip6_nxt  = IPPROTO_ICMPV6;
-    nip6->ip6_hlim = ip6_defhlim;
+    nip6->ip6_hlim = 0;             /* the link's: ip6_output() */
     nip6->ip6_dst  = osrc;
     /*
      * source: the address the packet was sent to, if it is one of ours
@@ -587,7 +587,7 @@ icmp6_reflect(struct mbuf *m, size_t off)
     else
         ip6->ip6_src = t;           /* fallback: our original dst address */
 
-    ip6->ip6_hlim = ip6_defhlim;
+    ip6->ip6_hlim = 0;              /* the link's: ip6_output() */
 
     /* compute ICMPv6 checksum with pseudo-header */
     {

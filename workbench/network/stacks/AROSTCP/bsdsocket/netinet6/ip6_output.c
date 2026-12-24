@@ -394,9 +394,9 @@ multicast_output:
     if(ifpp)
         *ifpp = ifp;
 
-    /* Set hop limit if not already set by transport layer */
+    /* The hop limit, if the sender left it open: the link's */
     if(ip6->ip6_hlim == 0)
-        ip6->ip6_hlim = ip6_defhlim;
+        ip6->ip6_hlim = nd6_hoplimit(ifp);
 
     /*
      * The packet hooks (the filter engine, Miami hooks that asked for

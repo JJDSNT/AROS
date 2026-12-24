@@ -519,7 +519,7 @@ nd6_na_input(struct mbuf *m, int off, int icmp6len)
 
             GetUpTime(&_tv);
             ln->ln_state  = ND6_LLINFO_REACHABLE;
-            ln->ln_expire = _tv.tv_sec + ND6_REACHABLE_TIME / 1000;
+            ln->ln_expire = _tv.tv_sec + nd6_reachable(ifp);
         } else
             nd6_nbr_stale(ln);
 
@@ -561,8 +561,7 @@ nd6_na_input(struct mbuf *m, int off, int icmp6len)
 
                 GetUpTime(&_tv);
                 ln->ln_state = ND6_LLINFO_REACHABLE;
-                ln->ln_expire = _tv.tv_sec +
-                                ND6_REACHABLE_TIME / 1000;
+                ln->ln_expire = _tv.tv_sec + nd6_reachable(ifp);
             } else if(llchange) {
                 nd6_nbr_stale(ln);
             }
