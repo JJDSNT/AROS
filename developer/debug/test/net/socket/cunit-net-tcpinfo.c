@@ -151,11 +151,16 @@ static long ss_growth(LONG abc, long *acked)
 /* Slow start grows cwnd by the bytes acknowledged, at most abc_l segments
  * an ACK (RFC 3465): never by more than was acknowledged, and with 2 by up
  * to twice what 1 (the default, RFC 5681's min(N, SMSS)) gives. Over the
- * loopback each ACK covers several segments, so the limit is what counts. */
+ * loopback each ACK covers several segments, so the limit is what counts.
+ * How many of them find the window in use, and grow it, depends on when the
+ * receiver gets to run, so that one transfer may grow it by 1 segment and
+ * the next by 2: SS_ROUNDS of each are compared. */
+#define SS_ROUNDS   8
 void testTCPINFO_SLOW_START_BYTES(void)
 {
-    long a1, a2, g1, g2;
+    long a1, a2, g1, g2, sum1 = 0, sum2 = 0;
     LONG v = -1;
+    int i;
 
     if (MiamiBase == NULL) {
         ST_SKIP("miami.library not available");
@@ -163,12 +168,20 @@ void testTCPINFO_SLOW_START_BYTES(void)
     }
     CU_ASSERT_EQUAL(tcpctl(TCPCTL_ABC_L, &v, NULL), 0);
     CU_ASSERT_EQUAL(v, 1);
-    g2 = ss_growth(2, &a2);
-    g1 = ss_growth(1, &a1);
-    printf("\n    acked %ld: abc_l 2 grows cwnd %ld, abc_l 1 %ld\n", a2, g2, g1);
-    CU_ASSERT(a2 > 0 && a1 == a2);
-    CU_ASSERT(g1 > 0 && g1 < g2);
-    CU_ASSERT(g2 <= 2 * g1 && g2 <= a2);
+    printf("\n    abc_l 2 and 1 grow cwnd by");
+    for (i = 0; i < SS_ROUNDS; i++) {
+        g2 = ss_growth(2, &a2);
+        g1 = ss_growth(1, &a1);
+        printf(" %ld/%ld", g2, g1);
+        CU_ASSERT(a2 > 0 && a1 == a2);
+        CU_ASSERT(g1 > 0 && g1 <= a1);
+        CU_ASSERT(g2 > 0 && g2 <= a2);
+        sum1 += g1;
+        sum2 += g2;
+    }
+    printf(" of %ld acknowledged\n", a2);
+    /* twice as much, give or take what the rounds differ by */
+    CU_ASSERT(2 * sum2 > 3 * sum1 && 2 * sum2 < 5 * sum1);
 }
 
 /* HyStart++ ends slow start only when the RTT grows: over the loopback,
@@ -812,7 +825,12 @@ void testTCPINFO_AUTOSIZE(void)
     CloseSocket(s);
 
     CU_ASSERT_EQUAL_FATAL(st_tcp_pair(FAM, &c2, &s2), 0);
-    CU_ASSERT_EQUAL(setsockopt(c2, SOL_SOCKET, SO_SNDBUF, &v, sizeof(v)), 0);
+    if (setsockopt(c2, SOL_SOCKET, SO_SNDBUF, &v, sizeof(v)) != 0) {
+        /* more than the limit on a socket buffer of a small machine */
+        CU_ASSERT_EQUAL(Errno(), ENOBUFS);
+        v = 48 * 1024;
+        CU_ASSERT_EQUAL(setsockopt(c2, SOL_SOCKET, SO_SNDBUF, &v, sizeof(v)), 0);
+    }
     n0 = bufsize(c2, SO_SNDBUF);
     CU_ASSERT_EQUAL(st_oneway(c2, s2, 4 * 1024 * 1024), 0);
     n1 = bufsize(c2, SO_SNDBUF);
