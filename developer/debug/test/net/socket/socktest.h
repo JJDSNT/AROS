@@ -166,18 +166,18 @@ static void st_skip(const char *part, const char *reason)
  * -1 for a descriptor that is none (a set-up step that failed). */
 static int sock_wait(int fd, int forwrite, int secs)
 {
-    fd_set fs;
+    fd_set fs[1024 / FD_SETSIZE];       /* one alone has 64 descriptors */
     struct timeval tv;
 
-    if (fd < 0)
+    if (fd < 0 || fd >= 1024)
         return -1;
-    FD_ZERO(&fs);
-    FD_SET(fd, &fs);
+    memset(fs, 0, sizeof(fs));
+    FD_SET(fd % FD_SETSIZE, &fs[fd / FD_SETSIZE]);
     tv.tv_sec = secs;
     tv.tv_usec = 0;
     if (forwrite)
-        return WaitSelect(fd + 1, NULL, &fs, NULL, &tv, NULL);
-    return WaitSelect(fd + 1, &fs, NULL, NULL, &tv, NULL);
+        return WaitSelect(fd + 1, NULL, fs, NULL, &tv, NULL);
+    return WaitSelect(fd + 1, fs, NULL, NULL, &tv, NULL);
 }
 
 /*
