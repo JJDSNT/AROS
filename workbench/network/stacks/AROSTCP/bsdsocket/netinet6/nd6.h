@@ -25,6 +25,7 @@
 #define ND6_MAX_ANYCAST_DELAY_TIME	1
 #define ND6_MAX_NEIGHBOR_ADVERTISEMENT	3
 #define ND6_REACHABLE_TIME		30000	/* ms */
+#define ND6_MAX_REACHABLE_TIME		3600000	/* ms: more is not announced (RFC 4861 6.2.1) */
 #define ND6_RETRANS_TIMER		1000	/* ms */
 #define ND6_DELAY_FIRST_PROBE_TIME	5	/* seconds */
 #define ND6_MIN_RANDOM_FACTOR		500	/* ms */
@@ -263,6 +264,8 @@ void nd6_rtr_flush(void);		/* nd6_rtr.c: routers, their routes, prefixes */
 void nd6_ifattach(struct ifnet *);
 void nd6_ifdetach(struct ifnet *);
 struct nd_ifinfo *nd6_ifinfo(const struct ifnet *);
+u_int8_t nd6_hoplimit(const struct ifnet *);
+long nd6_reachable(const struct ifnet *);
 int  nd6_is_addr_neighbor(struct sockaddr_in6 *, struct ifnet *);
 void nd6_option_init(void *, int, union nd_opts *);
 int  nd6_options(union nd_opts *);

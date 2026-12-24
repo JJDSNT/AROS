@@ -307,7 +307,7 @@ nd6_ifattach(struct ifnet *ifp)
     ndi->basereachable = ND6_REACHABLE_TIME;
     ndi->reachable     = ND6_REACHABLE_TIME;
     ndi->retrans       = ND6_RETRANS_TIMER;
-    ndi->chlim         = 64;
+    ndi->chlim         = ip6_defhlim;
     ndi->flags         = ND6_IFF_PERFORMNUD | ND6_IFF_ACCEPT_RTADV |
                          ND6_IFF_AUTO_LINKLOCAL;
     /* the neighbours it has already were counted with those of no state */
@@ -948,7 +948,7 @@ nd6_nud_hint(struct ifnet *ifp, const struct in6_addr *addr)
             ln->ln_state != ND6_LLINFO_INCOMPLETE &&
             ln->ln_state != ND6_LLINFO_NOSTATE) {
         ln->ln_state  = ND6_LLINFO_REACHABLE;
-        ln->ln_expire = nd6_secs() + ND6_REACHABLE_TIME / 1000;
+        ln->ln_expire = nd6_secs() + nd6_reachable(ifp);
     }
 }
 
@@ -1227,6 +1227,27 @@ nd6_linkmtu(const struct ifnet *ifp)
 
     return ndi != NULL && ndi->linkmtu != 0 && ndi->linkmtu < ifp->if_mtu ?
            ndi->linkmtu : ifp->if_mtu;
+}
+
+/* ------------------------------------------------------------------
+ * What routers announced for the link (RFC 4861 section 6.3.2), or the
+ * defaults: the hop limit of what is sent there, and for how many seconds a
+ * neighbour that was heard counts as reachable.
+ * ------------------------------------------------------------------ */
+u_int8_t
+nd6_hoplimit(const struct ifnet *ifp)
+{
+    const struct nd_ifinfo *ndi = nd6_ifinfo(ifp);
+
+    return ndi != NULL ? ndi->chlim : (u_int8_t)ip6_defhlim;
+}
+
+long
+nd6_reachable(const struct ifnet *ifp)
+{
+    const struct nd_ifinfo *ndi = nd6_ifinfo(ifp);
+
+    return ((ndi != NULL ? ndi->reachable : ND6_REACHABLE_TIME) + 999) / 1000;
 }
 
 /* ------------------------------------------------------------------

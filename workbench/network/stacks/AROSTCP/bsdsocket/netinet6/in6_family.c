@@ -207,7 +207,7 @@ in6_tpoutput(struct mbuf *m, struct inpcb *inp, const void *laddr, const void *f
     ip6->ip6_flow = htonl(0x60000000 | ((u_int32_t)(tclass & 0xff) << 20));
     ip6->ip6_plen = htons((u_short)len);
     ip6->ip6_nxt  = proto;
-    ip6->ip6_hlim = (hlim > 0) ? (u_int8_t)hlim : (u_int8_t)ip6_defhlim;
+    ip6->ip6_hlim = (hlim > 0) ? (u_int8_t)hlim : 0;  /* the link's: ip6_output() */
     /* (the transports' addresses are in PCBs or copies as even-aligned) */
     inpcb_addrcopy(&ip6->ip6_src, laddr, sizeof(struct in6_addr));
     inpcb_addrcopy(&ip6->ip6_dst, faddr, sizeof(struct in6_addr));

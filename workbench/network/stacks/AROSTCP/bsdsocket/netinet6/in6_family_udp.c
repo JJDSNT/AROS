@@ -326,7 +326,7 @@ in6_dgoutput(struct mbuf *m, struct inpcb *inp, const void *faddr,
             : IP6_DEFAULT_MULTICAST_HLIM;
     else
         ip6->ip6_hlim = (inp->in6p_hops >= 0) ? (u_int8_t)inp->in6p_hops
-                        : (u_int8_t)ip6_defhlim;
+                        : 0;  /* the link's: ip6_output() */
     inpcb_addrcopy(&ip6->ip6_src, &laddr6, sizeof(struct in6_addr));
     inpcb_addrcopy(&ip6->ip6_dst, &faddr6, sizeof(struct in6_addr));
 
