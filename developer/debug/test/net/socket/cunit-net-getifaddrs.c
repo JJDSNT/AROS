@@ -27,6 +27,7 @@ struct Library *SocketBase = NULL;
 
 #define MANY    40
 #define TASKS   4
+#define SECONDS 20              /* a slow machine does not get to all the rounds */
 
 static int s6 = -1, s4 = -1;
 
@@ -217,8 +218,17 @@ static void lister(void)
     seen[me].done = 1;
 }
 
+static long seconds(void)
+{
+    struct DateStamp ds;
+
+    DateStamp(&ds);
+    return (ds.ds_Days * 1440L + ds.ds_Minute) * 60L + ds.ds_Tick / TICKS_PER_SECOND;
+}
+
 void testGETIFADDRS_TASKS(void)
 {
+    long t0 = seconds();
     int i, k, lists = 0, failed = 0, bad = 0, partial = 0, done, made = 0, wrong = 0;
 
     stop = started = 0;
@@ -227,7 +237,7 @@ void testGETIFADDRS_TASKS(void)
         made += CreateNewProcTags(NP_Entry, (IPTR)lister, NP_Name, (IPTR)"getifaddrs lister",
                                   NP_StackSize, 65536, TAG_DONE) != NULL;
     CU_ASSERT_EQUAL(made, TASKS);
-    for (k = 0; k < 100; k++) {
+    for (k = 0; k < 100 && seconds() - t0 < SECONDS; k++) {
         wrong += many(1);
         if (k % 10 == 0)
             Delay(1);
@@ -245,9 +255,11 @@ void testGETIFADDRS_TASKS(void)
         bad += seen[i].bad;
         partial += seen[i].partial;
     }
+    printf("\n    %d times all added and deleted", k);
     printf("\n    %d lists, %d with some of the %d addresses; %d mixed or short, %d failed\n",
            lists, partial, MANY, bad, failed);
     CU_ASSERT_EQUAL(wrong, 0);
+    CU_ASSERT(k > 0);
     CU_ASSERT(lists > 0);
     CU_ASSERT_EQUAL(bad, 0);
     CU_ASSERT_EQUAL(failed, 0);

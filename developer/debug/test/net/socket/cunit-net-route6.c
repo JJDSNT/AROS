@@ -157,6 +157,27 @@ static int addr6(int add, const char *addr)
     return r;
 }
 
+/* Wait until addr is no longer tentative, up to 15 s; the tenths of a second it took, -1 if it is not. */
+static int addr6_ready(const char *addr)
+{
+    struct in6_ifreq ifr;
+    int s = socket(AF_INET6, SOCK_DGRAM, 0), k, ok = 0;
+
+    for (k = 0; s >= 0 && k < 150; k++) {
+        bzero(&ifr, sizeof(ifr));
+        strncpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name) - 1);
+        sa6(&ifr.ifr_ifru.ifru_addr, addr);
+        if (IoctlSocket(s, SIOCGIFAFLAG_IN6, (char *)&ifr) != 0)
+            break;
+        if ((ok = !(ifr.ifr_ifru.ifru_flags6 & (IN6_IFF_TENTATIVE | IN6_IFF_DUPLICATED))))
+            break;
+        Delay(5);
+    }
+    if (s >= 0)
+        CloseSocket(s);
+    return ok ? k : -1;
+}
+
 /* -------------------------------------------------------------- capture */
 
 static int bpf_start(void)
@@ -251,11 +272,13 @@ void testROUTE6_DEFAULT_COVERS_ALL(void)
 void testROUTE6_ASKS_FOR_ROUTER(void)
 {
     struct sockaddr_in6 d;
-    int s;
+    int s, took;
 
     NEED_IF();
     CU_ASSERT_EQUAL(addr6(1, SRCNET), 0);
-    Delay(3 * 50);      /* the new address is tentative until DAD completes */
+    took = addr6_ready(SRCNET);        /* tentative until DAD completes */
+    printf("\n    the address is ready after %d ms\n", took * 100);
+    CU_ASSERT(took >= 0);
     CU_ASSERT_EQUAL(route(RTM_ADD, NET, 64, GW), 0);
     s = socket(AF_INET6, SOCK_DGRAM, 0);
     CU_ASSERT(s >= 0);
