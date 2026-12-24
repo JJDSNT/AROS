@@ -77,6 +77,7 @@ CUNITSOCKETTESTFILES := \
     cunit-net-rio6 \
     cunit-net-route6 \
     cunit-net-rtiflist \
+    cunit-net-rtobackoff \
     cunit-net-sblock \
     cunit-net-scope6 \
     cunit-net-sendmem \
