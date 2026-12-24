@@ -325,15 +325,22 @@ void testTCPINFO_ACK_EVERY_SECOND(void)
     struct tcp_info ti;
     static char buf[20 * 1448];
     long a0, a1;
-    int c, s, got, mss;
+    int c, s, got, mss, r;
 
     if (MiamiBase == NULL) {
         ST_SKIP("miami.library not available");
         return;
     }
-    CU_ASSERT_EQUAL_FATAL(st_tcp_pair(FAM, &c, &s), 0);
+    /* an Ethernet's segments: 20 of the loopback's own are more than buf,
+     * and than the socket buffers of a small machine, where send() would
+     * wait for the recv() below */
+    CU_ASSERT_EQUAL_FATAL(loopback_metric(FAM, RTV_MTU, 1500), 0);
+    r = st_tcp_pair(FAM, &c, &s);
+    loopback_metric(FAM, RTV_MTU, 0);
+    CU_ASSERT_EQUAL_FATAL(r, 0);
     CU_ASSERT_EQUAL(info(c, &ti, NULL), 0);
     mss = ti.tcpi_snd_mss;
+    CU_ASSERT_FATAL(mss > 0 && 20 * mss <= (int)sizeof(buf));
     a0 = sent_acks();
     CU_ASSERT_EQUAL(send(c, buf, 20 * mss, 0), 20 * mss);
     for (got = 0; got < 20 * mss; ) {
