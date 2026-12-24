@@ -138,19 +138,34 @@ static void truncated(int family)
 void testUDPIO_TRUNC4(void) { truncated(AF_INET); }
 void testUDPIO_TRUNC6(void) { truncated(AF_INET6); }
 
+/* The receive buffer asked for: 64 KB, or 32 KB where the stack's limit on
+ * a socket buffer (sb_max) is 64 KB with the mbufs' own size, as on m68k. */
+static int set_rcvbuf(int s)
+{
+    int rb = 65536;
+
+    if (setsockopt(s, SOL_SOCKET, SO_RCVBUF, &rb, sizeof(rb)) != 0) {
+        CU_ASSERT_EQUAL(Errno(), ENOBUFS);
+        rb = 32768;
+        CU_ASSERT_EQUAL(setsockopt(s, SOL_SOCKET, SO_RCVBUF, &rb, sizeof(rb)), 0);
+    }
+    return rb;
+}
+
 /* SO_RCVBUF reads back; a burst that fits it arrives complete and in
  * order. */
 static void burst(int family)
 {
     struct sockaddr_storage dst;
     socklen_t dlen, l = sizeof(int);
-    int r, s, i, rb = 65536, got = -1, n = 0, ok = 1;
+    int r, s, i, rb, count, got = -1, n = 0, ok = 1;
 
     CU_ASSERT_EQUAL_FATAL(pair(family, &r, &s, &dst, &dlen), 0);
-    CU_ASSERT_EQUAL(setsockopt(r, SOL_SOCKET, SO_RCVBUF, &rb, sizeof(rb)), 0);
+    rb = set_rcvbuf(r);
     CU_ASSERT_EQUAL(getsockopt(r, SOL_SOCKET, SO_RCVBUF, &got, &l), 0);
     CU_ASSERT_EQUAL(got, rb);
-    for (i = 0; i < 40; i++) {      /* 40 x 1200 bytes: 48 KB, fits */
+    count = rb == 65536 ? 40 : 16;  /* x 1200 bytes: 48 KB, or 19 KB, fits */
+    for (i = 0; i < count; i++) {
         fill(1200, i);
         sbuf[0] = (unsigned char)i;
         CU_ASSERT_EQUAL(sendto(s, sbuf, 1200, 0, (struct sockaddr *)&dst, dlen), 1200);
@@ -160,7 +175,7 @@ static void burst(int family)
             ok = 0;
         n++;
     }
-    CU_ASSERT_EQUAL(n, 40);
+    CU_ASSERT_EQUAL(n, count);
     CU_ASSERT(ok);
     CloseSocket(s);
     CloseSocket(r);
@@ -175,10 +190,10 @@ void testUDPIO_CONSECUTIVE6(void)
 {
     struct sockaddr_storage dst;
     socklen_t dlen;
-    int r, s, i, n, rb = 65536;
+    int r, s, i, n;
 
     CU_ASSERT_EQUAL_FATAL(pair(AF_INET6, &r, &s, &dst, &dlen), 0);
-    CU_ASSERT_EQUAL(setsockopt(r, SOL_SOCKET, SO_RCVBUF, &rb, sizeof(rb)), 0);
+    set_rcvbuf(r);
     for (i = 0; i < 16; i++) {
         fill(168, i);
         sbuf[0] = (unsigned char)i;
