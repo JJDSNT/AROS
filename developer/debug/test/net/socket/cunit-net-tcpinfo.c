@@ -154,11 +154,12 @@ static long ss_growth(LONG abc, long *acked)
  * loopback each ACK covers several segments, so the limit is what counts.
  * How many of them find the window in use, and grow it, depends on when the
  * receiver gets to run, so that one transfer may grow it by 1 segment and
- * the next by 2: SS_ROUNDS of each are compared. */
-#define SS_ROUNDS   8
+ * the next by 2: of SS_ROUNDS of each the least are compared, those with the
+ * fewest such ACKs. */
+#define SS_ROUNDS   16
 void testTCPINFO_SLOW_START_BYTES(void)
 {
-    long a1, a2, g1, g2, sum1 = 0, sum2 = 0;
+    long a1, a2, g1, g2, least1 = 0, least2 = 0;
     LONG v = -1;
     int i;
 
@@ -176,12 +177,11 @@ void testTCPINFO_SLOW_START_BYTES(void)
         CU_ASSERT(a2 > 0 && a1 == a2);
         CU_ASSERT(g1 > 0 && g1 <= a1);
         CU_ASSERT(g2 > 0 && g2 <= a2);
-        sum1 += g1;
-        sum2 += g2;
+        if (i == 0 || g1 < least1) least1 = g1;
+        if (i == 0 || g2 < least2) least2 = g2;
     }
     printf(" of %ld acknowledged\n", a2);
-    /* twice as much, give or take what the rounds differ by */
-    CU_ASSERT(2 * sum2 > 3 * sum1 && 2 * sum2 < 5 * sum1);
+    CU_ASSERT_EQUAL(least2, 2 * least1);
 }
 
 /* HyStart++ ends slow start only when the RTT grows: over the loopback,
