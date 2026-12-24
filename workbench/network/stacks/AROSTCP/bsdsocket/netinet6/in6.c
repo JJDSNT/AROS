@@ -736,6 +736,10 @@ in6_if_up(struct ifnet *ifp)
     /* check if link-local already configured, in whatever state */
     if(in6_has_linklocal(ifp)) {
         D(bug("[AROSTCP:IN6] %s: link-local already configured\n", __func__));
+        /* up again (RFC 4861 section 6.3.7): its routers are asked for once
+         * more. One still being tested asks when that is over. */
+        if(in6_ifaof_ifpforlinklocal(ifp) != NULL)
+            nd6_rs_start(ifp);
         return;
     }
 
@@ -1242,6 +1246,12 @@ in6_ifevent(int event, struct ifnet *ifp)
     case NFE_UP:
         /* the link-local address (EUI-64) is the stack's own to make */
         in6_if_up(ifp);
+        break;
+
+    case NFE_LINKUP:
+        /* the network may be another one: who are its routers? */
+        if(in6_ifaof_ifpforlinklocal(ifp) != NULL)
+            nd6_rs_start(ifp);
         break;
 
     case NFE_LINKDOWN:

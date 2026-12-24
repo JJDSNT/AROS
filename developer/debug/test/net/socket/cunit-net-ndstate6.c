@@ -13,7 +13,8 @@
 
     And with its state an interface asks for routers three times, 4 s apart,
     or until one answers (RFC 4861 section 6.3.7): counted with a packet
-    filter hook of miami.library's.
+    filter hook of miami.library's. It asks again when it was down and comes
+    up with the address it had.
 
     Usage:  cunit-net-ndstate6 [IFNAME]  (default eth1). IFNAME needs a line
     of its own in the "interfaces" file, which is put back at the end, and
@@ -248,10 +249,31 @@ AROS_UFH3(static void, note_rs,
     AROS_USERFUNC_EXIT
 }
 
-/* IFNAME recreated and watched for `ticks'; with answer, a router answers its
+/* IFNAME set down and up again, as SIOCSIFFLAGS does. */
+static int bounce(void)
+{
+    struct ifreq ifr;
+    int s = socket(AF_INET6, SOCK_DGRAM, 0), up, r = -1;
+
+    bzero(&ifr, sizeof(ifr));
+    strncpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name) - 1);
+    for (up = 0; s >= 0 && up < 2; up++) {
+        if ((r = IoctlSocket(s, SIOCGIFFLAGS, (char *)&ifr)) != 0)
+            break;
+        ifr.ifr_flags = up ? ifr.ifr_flags | IFF_UP : ifr.ifr_flags & ~IFF_UP;
+        if ((r = IoctlSocket(s, SIOCSIFFLAGS, (char *)&ifr)) != 0)
+            break;
+        Delay(25);
+    }
+    if (s >= 0)
+        CloseSocket(s);
+    return r;
+}
+
+/* IFNAME recreated, or with again only down and up, and watched for `ticks'; with answer, a router answers its
  * first solicitation. How many it sent; the tenths of a second of each in
  * when[]. Its link-local address is a new one if its device's is. */
-static int watch(int ticks, int answer, int when[4])
+static int watch(int again, int ticks, int answer, int when[4])
 {
     static struct Hook hook;
     struct TagItem tags[] = {
@@ -263,9 +285,14 @@ static int watch(int ticks, int answer, int when[4])
 
     hook.h_Entry = (HOOKFUNC)note_rs;
     seen = 0;
-    if (configure(0, NULL) != 0 || configure(1, NULL) != 0 ||
-            (h = MiamiPFAddHook(&hook, (UBYTE *)ifname, tags)) == NULL)
+    if (again)
+        found = find_if();
+    else if (configure(0, NULL) != 0 || configure(1, NULL) != 0)
         return -1;
+    if ((h = MiamiPFAddHook(&hook, (UBYTE *)ifname, tags)) == NULL)
+        return -1;
+    if (again && bounce() != 0)
+        ticks = found = 0;
     gettimeofday(&t0, NULL);
     for (; ticks > 0; ticks -= 5) {
         Delay(5);
@@ -338,7 +365,7 @@ void testNDSTATE6_SOLICITS(void)
 
     NEED_IF();
     CU_ASSERT_PTR_NOT_NULL_FATAL(MiamiBase);
-    n = watch(17 * TICKS_PER_SECOND, 0, when);
+    n = watch(0, 17 * TICKS_PER_SECOND, 0, when);
     printf(", at %d, %d and %d tenths of a second\n", when[0], when[1], when[2]);
     CU_ASSERT_EQUAL_FATAL(n, 3);
     CU_ASSERT(when[1] - when[0] >= 30 && when[1] - when[0] <= 60);
@@ -352,7 +379,23 @@ void testNDSTATE6_ANSWERED(void)
 
     NEED_IF();
     CU_ASSERT_PTR_NOT_NULL_FATAL(MiamiBase);
-    n = watch(12 * TICKS_PER_SECOND, 1, when);
+    n = watch(0, 12 * TICKS_PER_SECOND, 1, when);
+    printf("; the first was answered\n");
+    CU_ASSERT_EQUAL(n, 1);
+    CU_ASSERT_EQUAL(send_ra(0, 0), 0);
+}
+
+/* Down and up again, the address still there: asked for again. */
+void testNDSTATE6_AGAIN(void)
+{
+    int when[4] = { 0, 0, 0, 0 }, n;
+
+    NEED_IF();
+    CU_ASSERT_PTR_NOT_NULL_FATAL(MiamiBase);
+    n = watch(1, 14 * TICKS_PER_SECOND, 0, when);
+    printf(" after down and up\n");
+    CU_ASSERT_EQUAL(n, 3);
+    n = watch(1, 7 * TICKS_PER_SECOND, 1, when);
     printf("; the first was answered\n");
     CU_ASSERT_EQUAL(n, 1);
     CU_ASSERT_EQUAL(send_ra(0, 0), 0);
@@ -386,7 +429,8 @@ int main(int argc, char **argv)
         !CU_add_test(p, "an interface put back begins with the defaults", testNDSTATE6_DEFAULTS) ||
         !CU_add_test(p, "an interface with a high number keeps what its router announces", testNDSTATE6_HIGH_INDEX) ||
         !CU_add_test(p, "routers are asked for three times", testNDSTATE6_SOLICITS) ||
-        !CU_add_test(p, "and no more once one has answered", testNDSTATE6_ANSWERED))
+        !CU_add_test(p, "and no more once one has answered", testNDSTATE6_ANSWERED) ||
+        !CU_add_test(p, "and again when the interface was down", testNDSTATE6_AGAIN))
     {
         CU_cleanup_registry();
         CloseLibrary(SocketBase);
